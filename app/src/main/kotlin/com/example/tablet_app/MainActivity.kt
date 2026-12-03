@@ -634,10 +634,12 @@ private fun FormScreen(
     val context = LocalContext.current
     val visibleFields = form.fields.filter { it.isVisible(state.answers) }
     val requiredMissing = visibleFields.firstOrNull { field ->
-        field.required && (!state.answers.containsKey(field.id) || state.answers[field.id] == null || state.answers[field.id] == "")
+        (field.required && (!state.answers.containsKey(field.id) || state.answers[field.id] == null || state.answers[field.id] == "")) ||
+            (field.measurementMethods.isNotEmpty() && state.answers["__measurement_method__${field.id}"] !in field.measurementMethods)
     }
     val completeCount = visibleFields.count { field ->
-        state.answers.containsKey(field.id) && state.answers[field.id] != null && state.answers[field.id] != ""
+        (state.answers.containsKey(field.id) && state.answers[field.id] != null && state.answers[field.id] != "") &&
+            (field.measurementMethods.isEmpty() || state.answers["__measurement_method__${field.id}"] in field.measurementMethods)
     }
     val expanded = rememberSaveable(form.id) { androidx.compose.runtime.mutableStateListOf<String>().apply { form.fields.firstOrNull()?.let { add(it.id) } } }
     Column(Modifier.fillMaxSize()) {
@@ -665,6 +667,8 @@ private fun FormScreen(
                     expanded = expanded.contains(field.id),
                     onToggle = { if (expanded.contains(field.id)) expanded.remove(field.id) else expanded.add(field.id) },
                     onAnswer = { answer -> onAnswer(field, answer) },
+                    measurementMethod = state.answers["__measurement_method__${field.id}"] as? String,
+                    onMeasurementMethod = { method -> onAnswer(field.copy(id = "__measurement_method__${field.id}"), method) },
                     note = state.answers["__note__${field.id}"] as? String ?: "",
                     onNote = { onNote(field, it) },
                     onDate = {
@@ -707,6 +711,8 @@ private fun QuestionCard(
     expanded: Boolean,
     onToggle: () -> Unit,
     onAnswer: (Any?) -> Unit,
+    measurementMethod: String?,
+    onMeasurementMethod: (String) -> Unit,
     note: String,
     onNote: (String) -> Unit,
     onDate: () -> Unit,
@@ -742,7 +748,9 @@ private fun QuestionCard(
                         AnswerChoice("Evet", value == true, Modifier.weight(1f)) { onAnswer(true) }
                         AnswerChoice("Hayır", value == false, Modifier.weight(1f)) { onAnswer(false) }
                     }
-                    "select" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    "select", "product" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (field.type == "product") Text("Ürün seçin", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        if (field.options.isEmpty()) Text("Şu anda aktif ürün bulunmuyor.", color = Color.Gray, fontSize = 14.sp)
                         field.options.forEach { option -> AnswerChoice(option, value == option, Modifier.fillMaxWidth()) { onAnswer(option) } }
                     }
                     "date" -> OutlinedButton(onClick = onDate, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
@@ -759,6 +767,16 @@ private fun QuestionCard(
                         suffix = if (field.type == "temperature") ({ Text(field.unit ?: "°C") }) else null,
                         shape = RoundedCornerShape(12.dp),
                     )
+                }
+                if (field.measurementMethods.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("Ölçüm şeklini seçin", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        field.measurementMethods.forEach { method ->
+                            AnswerChoice(method, measurementMethod == method, Modifier.fillMaxWidth()) { onMeasurementMethod(method) }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
@@ -778,6 +796,32 @@ private fun QuestionCard(
                     Spacer(Modifier.height(10.dp))
                     Text(if (critical) "Kritik değer" else "Uyarı: değer belirlenen sınırın dışında.", color = Color(0xFFAD3C30), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     if (critical && !field.correctiveAction.isNullOrBlank()) Text("Önlem: ${field.correctiveAction}", color = Ink, fontSize = 14.sp)
+                }
+                field.rules.forEach { rule ->
+                    val answer = value
+                    val number = answer?.toString()?.replace(',', '.')?.toDoubleOrNull()
+                    val expectedNumber = rule.value?.toString()?.toDoubleOrNull()
+                    val actualText = answer?.toString().orEmpty()
+                    val expectedText = rule.value?.toString().orEmpty()
+                    val triggered = when (rule.operator) {
+                        "gt" -> number != null && expectedNumber != null && number > expectedNumber
+                        "gte" -> number != null && expectedNumber != null && number >= expectedNumber
+                        "lt" -> number != null && expectedNumber != null && number < expectedNumber
+                        "lte" -> number != null && expectedNumber != null && number <= expectedNumber
+                        "eq" -> answer?.toString() == expectedText
+                        "neq" -> answer != null && answer.toString() != expectedText
+                        "contains" -> actualText.contains(expectedText, ignoreCase = true)
+                        "not_contains" -> !actualText.contains(expectedText, ignoreCase = true)
+                        "is_empty" -> answer == null || actualText.isBlank()
+                        "not_empty" -> answer != null && actualText.isNotBlank()
+                        else -> false
+                    }
+                    if (triggered) {
+                        val color = if (rule.severity == "critical") Color(0xFFAD3C30) else if (rule.severity == "warning") Color(0xFF9A641A) else Ink
+                        Spacer(Modifier.height(8.dp))
+                        Text(rule.name, color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        if (!rule.action.isNullOrBlank()) Text(rule.action, color = Ink, fontSize = 14.sp)
+                    }
                 }
                 }
             }

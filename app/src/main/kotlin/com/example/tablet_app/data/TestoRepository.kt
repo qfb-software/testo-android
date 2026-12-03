@@ -93,13 +93,13 @@ class TestoRepository(context: Context) {
         }
     }
 
-    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>) {
+    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>, measurementMethods: Map<String, String>) {
         val encodedAnswers = JSONObject()
         answers.forEach { (id, answer) -> if (answer != null) encodedAnswers.put(id, answer) }
         request(
             "/tablet/branches/$branchId/forms/$formId/submit",
             method = "POST",
-            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)),
+            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)).put("measurement_methods", JSONObject(measurementMethods)),
             token = token,
         )
     }

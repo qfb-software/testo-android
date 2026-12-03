@@ -27,7 +27,11 @@ data class FormField(
     val correctiveAction: String? = null,
     val visibleIfId: String? = null,
     val visibleIfValue: Any? = null,
+    val rules: List<FormRule> = emptyList(),
+    val measurementMethods: List<String> = emptyList(),
 )
+
+data class FormRule(val name: String, val operator: String, val value: Any?, val severity: String, val action: String?)
 
 data class ChecklistForm(
     val id: Long,
@@ -84,9 +88,14 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
             correctiveAction = field.nullableString("corrective_action"),
             visibleIfId = field.optJSONObject("visible_if")?.nullableString("field_id"),
             visibleIfValue = field.optJSONObject("visible_if")?.opt("equals"),
+            rules = (field.optJSONArray("rules") ?: JSONArray()).objects().map { rule ->
+                FormRule(rule.optString("name"), rule.optString("operator"), rule.opt("value"), rule.optString("severity", "warning"), rule.nullableString("action"))
+            },
             warningMin = if (field.has("warning_min") && !field.isNull("warning_min")) field.optDouble("warning_min").takeIf { it.isFinite() } else null,
             warningMax = if (field.has("warning_max") && !field.isNull("warning_max")) field.optDouble("warning_max").takeIf { it.isFinite() } else null,
             options = (field.optJSONArray("options") ?: JSONArray())
+                .let { list -> List(list.length()) { index -> list.getString(index) } },
+            measurementMethods = (field.optJSONArray("measurement_methods") ?: JSONArray())
                 .let { list -> List(list.length()) { index -> list.getString(index) } },
         )
     }

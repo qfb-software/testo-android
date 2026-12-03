@@ -200,10 +200,11 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return false
         val missing = form.fields.firstOrNull { field ->
-            field.isVisible(snapshot.answers) && field.required && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")
+            field.isVisible(snapshot.answers) && ((field.required && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")) || (field.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${field.id}"] !in field.measurementMethods))
         }
         if (missing != null) {
-            mutableState.update { it.copy(error = "‘${missing.label}’ sorusunu yanıtlayın.") }
+            val prompt = if (missing.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${missing.id}"] !in missing.measurementMethods) "‘${missing.label}’ için ölçüm şeklini seçin." else "‘${missing.label}’ sorusunu yanıtlayın."
+            mutableState.update { it.copy(error = prompt) }
             return false
         }
 
@@ -227,7 +228,10 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
             val notes = form.fields.filter { it.isVisible(snapshot.answers) }.mapNotNull { field ->
                 (snapshot.answers["__note__${field.id}"] as? String)?.takeIf { it.isNotBlank() }?.let { field.id to it }
             }.toMap()
-            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes)
+            val measurementMethods = form.fields.filter { it.isVisible(snapshot.answers) && it.measurementMethods.isNotEmpty() }.mapNotNull { field ->
+                (snapshot.answers["__measurement_method__${field.id}"] as? String)?.takeIf { it in field.measurementMethods }?.let { field.id to it }
+            }.toMap()
+            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods)
             repository.clearDraft(branch.id, form.id)
             mutableState.update { it.copy(answers = emptyMap(), notice = "Form başarıyla gönderildi.") }
             loadBranchForms(token, branch, branchRequestVersion)
