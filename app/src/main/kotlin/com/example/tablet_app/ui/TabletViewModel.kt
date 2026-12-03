@@ -162,7 +162,16 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun answer(form: ChecklistForm, field: FormField, value: Any?) {
-        val updated = mutableState.value.answers + (field.id to value)
+        val current = mutableState.value.answers
+        val candidate = current + (field.id to value)
+        val newlyHidden = form.fields.filter { !it.isVisible(candidate, form.fields) }
+        val updated = candidate.toMutableMap().apply {
+            newlyHidden.forEach { hidden ->
+                remove(hidden.id)
+                remove("__note__${hidden.id}")
+                remove("__measurement_method__${hidden.id}")
+            }
+        }.toMap()
         mutableState.update { it.copy(answers = updated, error = null) }
         val branchId = mutableState.value.branch?.id ?: return
         viewModelScope.launch { repository.saveDraft(branchId, form.id, updated) }
@@ -200,7 +209,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return false
         val missing = form.fields.firstOrNull { field ->
-            field.isVisible(snapshot.answers) && ((field.required && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")) || (field.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${field.id}"] !in field.measurementMethods))
+            field.isVisible(snapshot.answers, form.fields) && ((field.required && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")) || (field.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${field.id}"] !in field.measurementMethods))
         }
         if (missing != null) {
             val prompt = if (missing.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${missing.id}"] !in missing.measurementMethods) "‘${missing.label}’ için ölçüm şeklini seçin." else "‘${missing.label}’ sorusunu yanıtlayın."
@@ -209,7 +218,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val normalized = try {
-            form.fields.filter { it.isVisible(snapshot.answers) }.mapNotNull { field ->
+            form.fields.filter { it.isVisible(snapshot.answers, form.fields) }.mapNotNull { field ->
                 val answer = snapshot.answers[field.id] ?: return@mapNotNull null
                 field.id to when (field.type) {
                     "number", "temperature" -> (answer as? Number)?.toDouble() ?: answer.toString().replace(',', '.').toDouble()
@@ -225,10 +234,10 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         mutableState.update { it.copy(busy = true, error = null) }
         return try {
             val token = snapshot.token ?: return false
-            val notes = form.fields.filter { it.isVisible(snapshot.answers) }.mapNotNull { field ->
+            val notes = form.fields.filter { it.isVisible(snapshot.answers, form.fields) }.mapNotNull { field ->
                 (snapshot.answers["__note__${field.id}"] as? String)?.takeIf { it.isNotBlank() }?.let { field.id to it }
             }.toMap()
-            val measurementMethods = form.fields.filter { it.isVisible(snapshot.answers) && it.measurementMethods.isNotEmpty() }.mapNotNull { field ->
+            val measurementMethods = form.fields.filter { it.isVisible(snapshot.answers, form.fields) && it.measurementMethods.isNotEmpty() }.mapNotNull { field ->
                 (snapshot.answers["__measurement_method__${field.id}"] as? String)?.takeIf { it in field.measurementMethods }?.let { field.id to it }
             }.toMap()
             repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods)

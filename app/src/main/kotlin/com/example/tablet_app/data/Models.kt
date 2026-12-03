@@ -87,7 +87,9 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
             alarmMax = if (field.has("alarm_max") && !field.isNull("alarm_max")) field.optDouble("alarm_max").takeIf { it.isFinite() } else null,
             correctiveAction = field.nullableString("corrective_action"),
             visibleIfId = field.optJSONObject("visible_if")?.nullableString("field_id"),
-            visibleIfValue = field.optJSONObject("visible_if")?.opt("equals"),
+            visibleIfValue = field.optJSONObject("visible_if")?.let { condition ->
+                condition.opt("equals")?.takeUnless { it === JSONObject.NULL }
+            },
             rules = (field.optJSONArray("rules") ?: JSONArray()).objects().map { rule ->
                 FormRule(rule.optString("name"), rule.optString("operator"), rule.opt("value"), rule.optString("severity", "warning"), rule.nullableString("action"))
             },
@@ -114,3 +116,25 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
 }
 
 internal fun FormField.isVisible(answers: Map<String, Any?>): Boolean = visibleIfId == null || answers[visibleIfId] == visibleIfValue
+
+internal fun FormField.isVisible(answers: Map<String, Any?>, fields: List<FormField>): Boolean =
+    isVisible(answers, fields, mutableSetOf())
+
+private fun FormField.isVisible(
+    answers: Map<String, Any?>,
+    fields: List<FormField>,
+    visiting: MutableSet<String>,
+): Boolean {
+    val sourceId = visibleIfId ?: return true
+    if (!visiting.add(id)) return false
+    val source = fields.firstOrNull { it.id == sourceId } ?: return false
+    val sourceVisible = source.isVisible(answers, fields, visiting)
+    visiting.remove(id)
+    val answer = answers[sourceId]
+    val matches = if (source.type == "product" && visibleIfValue == null) {
+        answer != null && answer.toString().isNotBlank()
+    } else {
+        answer == visibleIfValue
+    }
+    return sourceVisible && answers.containsKey(sourceId) && matches
+}

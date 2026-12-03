@@ -632,7 +632,7 @@ private fun FormScreen(
     onSubmit: () -> Unit,
 ) {
     val context = LocalContext.current
-    val visibleFields = form.fields.filter { it.isVisible(state.answers) }
+    val visibleFields = form.fields.filter { it.isVisible(state.answers, form.fields) }
     val requiredMissing = visibleFields.firstOrNull { field ->
         (field.required && (!state.answers.containsKey(field.id) || state.answers[field.id] == null || state.answers[field.id] == "")) ||
             (field.measurementMethods.isNotEmpty() && state.answers["__measurement_method__${field.id}"] !in field.measurementMethods)
