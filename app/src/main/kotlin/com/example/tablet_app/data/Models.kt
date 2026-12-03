@@ -1,0 +1,107 @@
+package com.example.tablet_app.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Branch(val id: Long, val name: String, val timezone: String)
+
+data class TrainingDocument(
+    val id: Long,
+    val title: String,
+    val fileName: String,
+    val mimeType: String,
+)
+
+data class FormField(
+    val id: String,
+    val label: String,
+    val type: String,
+    val required: Boolean,
+    val helpText: String? = null,
+    val unit: String? = null,
+    val options: List<String> = emptyList(),
+    val warningMin: Double? = null,
+    val warningMax: Double? = null,
+    val alarmMin: Double? = null,
+    val alarmMax: Double? = null,
+    val correctiveAction: String? = null,
+    val visibleIfId: String? = null,
+    val visibleIfValue: Any? = null,
+)
+
+data class ChecklistForm(
+    val id: Long,
+    val title: String,
+    val folder: String,
+    val category: String,
+    val shifts: List<String>,
+    val optional: Boolean,
+    val fields: List<FormField>,
+    val completed: Boolean,
+    val completedShifts: List<String> = emptyList(),
+)
+
+data class FormList(val date: String, val forms: List<ChecklistForm>)
+
+data class SessionUser(val id: Long, val name: String, val email: String, val role: String)
+
+data class SignedIn(val token: String, val user: SessionUser)
+
+internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+internal fun JSONObject.nullableString(key: String): String? =
+    if (isNull(key) || !has(key)) null else optString(key).takeIf(String::isNotBlank)
+
+internal fun JSONObject.toBranch() = Branch(
+    id = getLong("id"),
+    name = getString("name"),
+    timezone = optString("timezone", "Europe/Istanbul"),
+)
+
+internal fun JSONObject.toSessionUser() = SessionUser(
+    id = getLong("id"),
+    name = optString("name"),
+    email = optString("email"),
+    role = optString("role"),
+)
+
+internal fun JSONObject.toChecklistForm(): ChecklistForm {
+    val metadata = optJSONObject("metadata") ?: JSONObject()
+    val folder = nullableString("folder")?.takeUnless { it == "null" } ?: "Genel"
+    val category = metadata.nullableString("tablet_group")
+        ?: metadata.nullableString("category")
+        ?: folder
+    val fields = (optJSONArray("fields") ?: JSONArray()).objects().map { field ->
+        FormField(
+            id = field.getString("id"),
+            label = field.optString("label", field.optString("id")),
+            type = field.optString("type", "text"),
+            required = field.optBoolean("required", false),
+            helpText = field.nullableString("help_text"),
+            unit = field.nullableString("unit"),
+            alarmMin = if (field.has("alarm_min") && !field.isNull("alarm_min")) field.optDouble("alarm_min").takeIf { it.isFinite() } else null,
+            alarmMax = if (field.has("alarm_max") && !field.isNull("alarm_max")) field.optDouble("alarm_max").takeIf { it.isFinite() } else null,
+            correctiveAction = field.nullableString("corrective_action"),
+            visibleIfId = field.optJSONObject("visible_if")?.nullableString("field_id"),
+            visibleIfValue = field.optJSONObject("visible_if")?.opt("equals"),
+            warningMin = if (field.has("warning_min") && !field.isNull("warning_min")) field.optDouble("warning_min").takeIf { it.isFinite() } else null,
+            warningMax = if (field.has("warning_max") && !field.isNull("warning_max")) field.optDouble("warning_max").takeIf { it.isFinite() } else null,
+            options = (field.optJSONArray("options") ?: JSONArray())
+                .let { list -> List(list.length()) { index -> list.getString(index) } },
+        )
+    }
+    return ChecklistForm(
+        id = getLong("id"),
+        title = optString("title"),
+        folder = folder,
+        category = category,
+        optional = metadata.optString("form_mode") == "optional",
+        shifts = (metadata.optJSONArray("shifts") ?: JSONArray())
+            .let { list -> List(list.length()) { index -> list.getString(index) } },
+        fields = fields,
+        completed = optBoolean("completed", false),
+        completedShifts = (optJSONArray("completed_shifts") ?: JSONArray()).let { list -> List(list.length()) { index -> list.getString(index) } },
+    )
+}
+
+internal fun FormField.isVisible(answers: Map<String, Any?>): Boolean = visibleIfId == null || answers[visibleIfId] == visibleIfValue
