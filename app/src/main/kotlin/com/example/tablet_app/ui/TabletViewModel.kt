@@ -184,9 +184,24 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { repository.saveDraft(branchId, form.id, updated) }
     }
 
-    fun beginForm(form: ChecklistForm) {
-        val branchId = mutableState.value.branch?.id ?: return
-        mutableState.update { it.copy(answers = repository.readDraft(branchId, form.id), error = null) }
+    fun beginForm(form: ChecklistForm, startNewOptionalEntry: Boolean = false) {
+        val snapshot = mutableState.value
+        val branchId = snapshot.branch?.id ?: return
+        if (startNewOptionalEntry && form.optional) {
+            repository.clearDraft(branchId, form.id)
+            mutableState.update { it.copy(answers = emptyMap(), error = null, notice = null) }
+            return
+        }
+        val completed = snapshot.selectedShift?.let(form.submissionsByShift::get)
+            ?: form.submissionsByShift.values.maxByOrNull { it.submittedAt.orEmpty() }
+        val answers = completed?.let { submission ->
+            buildMap {
+                putAll(submission.answers)
+                submission.notes.forEach { (id, note) -> put("__note__$id", note) }
+                submission.measurementMethods.forEach { (id, method) -> put("__measurement_method__$id", method) }
+            }
+        } ?: repository.readDraft(branchId, form.id)
+        mutableState.update { it.copy(answers = answers, error = null) }
     }
 
     fun saveDraft(form: ChecklistForm) {

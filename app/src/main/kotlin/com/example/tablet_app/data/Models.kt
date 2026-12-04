@@ -43,6 +43,15 @@ data class ChecklistForm(
     val fields: List<FormField>,
     val completed: Boolean,
     val completedShifts: List<String> = emptyList(),
+    val submissionsByShift: Map<String, CompletedSubmission> = emptyMap(),
+    val submissionCountByShift: Map<String, Int> = emptyMap(),
+)
+
+data class CompletedSubmission(
+    val answers: Map<String, Any?>,
+    val notes: Map<String, String>,
+    val measurementMethods: Map<String, String>,
+    val submittedAt: String?,
 )
 
 data class FormList(val date: String, val forms: List<ChecklistForm>)
@@ -101,6 +110,21 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
                 .let { list -> List(list.length()) { index -> list.getString(index) } },
         )
     }
+    val submissionsByShift = optJSONObject("submissions_by_shift")?.let { submissions ->
+        submissions.keys().asSequence().associateWith { shift ->
+            val submission = submissions.optJSONObject(shift) ?: JSONObject()
+            val answers = submission.optJSONObject("answers") ?: JSONObject()
+            CompletedSubmission(
+                answers = answers.toAnyMap().filterKeys { it != "__measurement_methods" },
+                notes = submission.optJSONObject("notes")?.toStringMap().orEmpty(),
+                measurementMethods = answers.optJSONObject("__measurement_methods")?.toStringMap().orEmpty(),
+                submittedAt = submission.nullableString("submitted_at"),
+            )
+        }
+    }.orEmpty()
+    val submissionCountByShift = optJSONObject("submission_count_by_shift")?.let { counts ->
+        counts.keys().asSequence().associateWith { shift -> counts.optInt(shift, 0) }
+    }.orEmpty()
     return ChecklistForm(
         id = getLong("id"),
         title = optString("title"),
@@ -112,8 +136,16 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
         fields = fields,
         completed = optBoolean("completed", false),
         completedShifts = (optJSONArray("completed_shifts") ?: JSONArray()).let { list -> List(list.length()) { index -> list.getString(index) } },
+        submissionsByShift = submissionsByShift,
+        submissionCountByShift = submissionCountByShift,
     )
 }
+
+private fun JSONObject.toAnyMap(): Map<String, Any?> = keys().asSequence().associateWith { key ->
+    opt(key).let { if (it === JSONObject.NULL) null else it }
+}
+
+private fun JSONObject.toStringMap(): Map<String, String> = keys().asSequence().associateWith { key -> optString(key) }
 
 internal fun FormField.isVisible(answers: Map<String, Any?>): Boolean = visibleIfId == null || answers[visibleIfId] == visibleIfValue
 

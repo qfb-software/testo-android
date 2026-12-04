@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.clickable
@@ -79,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -123,7 +125,7 @@ private data object HomeRoute : AppRoute
 private data class CategoryRoute(val category: String) : AppRoute
 
 @Serializable
-private data class FormRoute(val formId: Long) : AppRoute
+private data class FormRoute(val formId: Long, val newOptionalEntry: Boolean = false) : AppRoute
 
 @Serializable
 private data object GuideRoute : AppRoute
@@ -176,7 +178,11 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 900
     var activeTab by rememberSaveable { mutableStateOf("forms") }
     val selectedFormRoute = backStack.lastOrNull() as? FormRoute
-    val selectedForm = selectedFormRoute?.let { route -> state.forms.firstOrNull { it.id == route.formId } }
+    val selectedForm = selectedFormRoute?.let { route ->
+        state.forms.firstOrNull { it.id == route.formId }?.let { form ->
+            form.copy(completed = !route.newOptionalEntry && if (state.selectedShift == null) form.completed else state.selectedShift in form.completedShifts)
+        }
+    }
 
     BackHandler(enabled = backStack.size > 1) { backStack.removeLastOrNull() }
 
@@ -278,7 +284,7 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                     wide = wide,
                                     onBack = { backStack.removeLastOrNull() },
                                     onRefresh = viewModel::refreshBranchData,
-                                    onForm = { form -> viewModel.beginForm(form); backStack.add(FormRoute(form.id)) },
+                                    onForm = { form, newOptionalEntry -> viewModel.beginForm(form, newOptionalEntry); backStack.add(FormRoute(form.id, newOptionalEntry)) },
                                 )
                             }
                             is FormRoute -> NavEntry(key) {
@@ -291,20 +297,29 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                         icon = Icons.Outlined.Info,
                                     )
                                 } else {
-                                    FormScreen(
-                                        form = form,
-                                        state = state,
-                                        wide = wide,
-                                        onBack = { viewModel.pauseForm(); backStack.removeLastOrNull() },
-                                        onAnswer = { field, value -> viewModel.answer(form, field, value) },
-                                        onNote = { field, value -> viewModel.updateNote(form, field, value) },
-                                        onSaveDraft = { viewModel.saveDraft(form) },
-                                        onSubmit = {
-                                            scope.launch {
-                                                if (viewModel.submit(form)) backStack.removeLastOrNull()
-                                            }
-                                        },
-                                    )
+                                    if (form.completed) {
+                                        CompletedFormScreen(
+                                            form = form,
+                                            state = state,
+                                            wide = wide,
+                                            onBack = { viewModel.pauseForm(); backStack.removeLastOrNull() },
+                                        )
+                                    } else {
+                                        FormScreen(
+                                            form = form,
+                                            state = state,
+                                            wide = wide,
+                                            onBack = { viewModel.pauseForm(); backStack.removeLastOrNull() },
+                                            onAnswer = { field, value -> viewModel.answer(form, field, value) },
+                                            onNote = { field, value -> viewModel.updateNote(form, field, value) },
+                                            onSaveDraft = { viewModel.saveDraft(form) },
+                                            onSubmit = {
+                                                scope.launch {
+                                                    if (viewModel.submit(form)) backStack.removeLastOrNull()
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                             is GuideRoute -> NavEntry(key) {
@@ -409,8 +424,12 @@ private fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text("TESTO", color = Sage, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                Spacer(Modifier.height(10.dp))
+                Image(
+                    painter = painterResource(R.drawable.qtesto_logo),
+                    contentDescription = "QTesto Temizlik logosu",
+                    modifier = Modifier.size(176.dp),
+                )
+                Spacer(Modifier.height(4.dp))
                 Text("Günlük kontrol,\ntam zamanında.", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 40.sp)
                 Spacer(Modifier.height(10.dp))
                 Text("Şube operasyonlarına devam etmek için giriş yapın.", color = Color.Gray, fontSize = 15.sp)
@@ -505,20 +524,21 @@ private fun CategoryScreen(
     wide: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onForm: (ChecklistForm) -> Unit,
+    onForm: (ChecklistForm, Boolean) -> Unit,
 ) {
     val filtered = state.forms.filter { form ->
         form.category == category && (state.selectedShift == null || form.shifts.isEmpty() || state.selectedShift in form.shifts)
     }.map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
-    val available = filtered.filter { it.optional && !it.completed }
+    val available = filtered.filter(ChecklistForm::optional)
     val visible = filtered.filter { !it.optional || it.completed }
     var showOptional by rememberSaveable(category) { mutableStateOf(false) }
     if (showOptional) {
         OptionalFormsDialog(
             category = category,
             forms = available,
+            selectedShift = state.selectedShift,
             onDismiss = { showOptional = false },
-            onSelect = { form -> showOptional = false; onForm(form) },
+            onSelect = { form -> showOptional = false; onForm(form, true) },
         )
     }
     Box(Modifier.fillMaxSize()) {
@@ -547,7 +567,7 @@ private fun CategoryScreen(
                 item { EmptyState("Bu kategoride form yok", "Vardiya filtresini kontrol edip listeyi yenileyin.", Icons.Outlined.Info, action = "Yenile", onAction = onRefresh) }
             }
             items(visible, key = ChecklistForm::id) { form ->
-                FormCard(form = form, onClick = { onForm(form) })
+                FormCard(form = form, onClick = { onForm(form, false) })
             }
         }
     }
@@ -559,6 +579,7 @@ private fun CategoryScreen(
 private fun OptionalFormsDialog(
     category: String,
     forms: List<ChecklistForm>,
+    selectedShift: String?,
     onDismiss: () -> Unit,
     onSelect: (ChecklistForm) -> Unit,
 ) {
@@ -606,7 +627,9 @@ private fun OptionalFormsDialog(
                                     Column(Modifier.weight(1f)) {
                                         Text(form.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp)
                                         Spacer(Modifier.height(4.dp))
-                                        Text("${form.fields.size} soru", color = Color(0xFF748287), fontSize = 12.sp)
+                                        val count = selectedShift?.let { form.submissionCountByShift[it] ?: 0 }
+                                            ?: form.submissionCountByShift.values.sum()
+                                        Text("${form.fields.size} soru  ·  ${if (count > 0) "$count kayıt · yeni kayıt ekle" else "Yeni kayıt oluştur"}", color = Color(0xFF748287), fontSize = 12.sp)
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Text("›", color = Sage, fontSize = 25.sp)
@@ -615,6 +638,97 @@ private fun OptionalFormsDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedFormScreen(
+    form: ChecklistForm,
+    state: TabletState,
+    wide: Boolean,
+    onBack: () -> Unit,
+) {
+    val submission = state.selectedShift?.let(form.submissionsByShift::get)
+        ?: form.submissionsByShift.values.maxByOrNull { it.submittedAt.orEmpty() }
+    val visibleFields = form.fields.filter { it.isVisible(state.answers, form.fields) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (wide) 26.dp else 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Formlara dön") }
+            Column(Modifier.weight(1f)) {
+                Eyebrow("${state.selectedShift ?: submission?.let { form.submissionsByShift.entries.firstOrNull { it.value == submission }?.key } ?: "Vardiya"}  ·  ${state.date}")
+                Text(form.title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Surface(color = Color(0xFFE8F2EC), shape = RoundedCornerShape(30.dp)) {
+                Text("Tamamlandı", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Sage, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        HorizontalDivider(color = Line)
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (wide) 34.dp else 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Surface(color = Color(0xFFF1F5F2), shape = RoundedCornerShape(14.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Sage)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Yanıtlar kaydedildi", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(submission?.submittedAt?.replace('T', ' ')?.take(16) ?: "${visibleFields.size} soru", color = Color.Gray, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            if (submission == null) {
+                item {
+                    EmptyState(
+                        title = "Yanıtlar yüklenemedi",
+                        message = "Form tamamlandı olarak işaretli, ancak kayıtlı yanıtlar API'den gelmedi. Verileri yenileyip tekrar açın.",
+                        icon = Icons.Outlined.Info,
+                    )
+                }
+            } else {
+                items(visibleFields, key = FormField::id) { field ->
+                    val answer = state.answers[field.id]
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = BorderStroke(1.dp, Line),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(field.label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+                            Text(
+                                when (answer) {
+                                    true -> "Evet"
+                                    false -> "Hayır"
+                                    null, "" -> "Yanıt yok"
+                                    else -> answer.toString() + (field.unit?.let { " $it" } ?: "")
+                                },
+                                color = if (answer == null || answer == "") Color.Gray else Ink,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp,
+                            )
+                            state.answers["__measurement_method__${field.id}"]?.let { method ->
+                                Text("Ölçüm şekli: $method", color = Color(0xFF596C62), fontSize = 12.sp)
+                            }
+                            (state.answers["__note__${field.id}"] as? String)?.takeIf(String::isNotBlank)?.let { note ->
+                                Text("Açıklama: $note", color = Color(0xFF596C62), fontSize = 12.sp, lineHeight = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Surface(color = Color.White, shadowElevation = 4.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = if (wide) 30.dp else 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(12.dp)) { Text("Formlara dön") }
             }
         }
     }
@@ -717,6 +831,9 @@ private fun QuestionCard(
     onNote: (String) -> Unit,
     onDate: () -> Unit,
 ) {
+    var manualProductEntry by rememberSaveable(field.id) {
+        mutableStateOf(field.type == "product" && value != null && value.toString() !in field.options)
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(6.dp),
@@ -748,10 +865,31 @@ private fun QuestionCard(
                         AnswerChoice("Evet", value == true, Modifier.weight(1f)) { onAnswer(true) }
                         AnswerChoice("Hayır", value == false, Modifier.weight(1f)) { onAnswer(false) }
                     }
-                    "select", "product" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (field.type == "product") Text("Ürün seçin", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        if (field.options.isEmpty()) Text("Şu anda aktif ürün bulunmuyor.", color = Color.Gray, fontSize = 14.sp)
+                    "select" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         field.options.forEach { option -> AnswerChoice(option, value == option, Modifier.fillMaxWidth()) { onAnswer(option) } }
+                    }
+                    "product" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Ürün seçin", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        if (manualProductEntry) {
+                            OutlinedTextField(
+                                value = value as? String ?: "",
+                                onValueChange = { if (it.length <= 160) onAnswer(it) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Ürün adı") },
+                                placeholder = { Text("Ürün adını yazın") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            TextButton(onClick = { manualProductEntry = false; onAnswer(null) }) {
+                                Text("Ürün listesinden seç")
+                            }
+                        } else {
+                            if (field.options.isEmpty()) Text("Listede kayıtlı ürün bulunmuyor.", color = Color.Gray, fontSize = 14.sp)
+                            field.options.forEach { option -> AnswerChoice(option, value == option, Modifier.fillMaxWidth()) { onAnswer(option) } }
+                            TextButton(onClick = { manualProductEntry = true; onAnswer(null) }) {
+                                Text("＋ Listede olmayan ürünü elle gir")
+                            }
+                        }
                     }
                     "date" -> OutlinedButton(onClick = onDate, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                         Text((value as? String) ?: "Tarih seçin", color = if (value == null) Color.Gray else Ink)
