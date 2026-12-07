@@ -896,12 +896,14 @@ private fun QuestionCard(
                     }
                     else -> OutlinedTextField(
                         value = (value as? String) ?: value?.toString().orEmpty(),
-                        onValueChange = { onAnswer(it) },
+                        onValueChange = { input ->
+                            if (field.type !in setOf("number", "temperature") || input.matches(Regex("-?\\d*(?:[.,]\\d*)?"))) onAnswer(input)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(if (field.required) "Cevabınız *" else "Cevabınız") },
                         placeholder = { Text(if (field.type == "temperature") "Ölçüm değerini girin" else "Yanıtınızı yazın") },
                         singleLine = field.type in setOf("number", "temperature"),
-                        keyboardOptions = KeyboardOptions(keyboardType = if (field.type in setOf("number", "temperature")) KeyboardType.Decimal else KeyboardType.Text),
+                        keyboardOptions = KeyboardOptions(keyboardType = if (field.type in setOf("number", "temperature")) KeyboardType.Number else KeyboardType.Text),
                         suffix = if (field.type == "temperature") ({ Text(field.unit ?: "°C") }) else null,
                         shape = RoundedCornerShape(12.dp),
                     )
