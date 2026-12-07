@@ -1,6 +1,7 @@
 package com.example.tablet_app
 
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -498,10 +499,11 @@ private fun HomeScreen(
     onShift: (String?) -> Unit,
     onCategory: (String) -> Unit,
 ) {
-    val shifts = state.forms.flatMap(ChecklistForm::shifts).distinct().sorted()
-    val visibleForms = state.forms.filter { form ->
-        state.selectedShift == null || form.shifts.isEmpty() || state.selectedShift in form.shifts
-    }.map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
+    val configuredShifts = state.forms.flatMap(ChecklistForm::shifts)
+    val hasShiftCarryForms = state.forms.any { form -> form.fields.any { it.type == "end" } }
+    val shifts = (configuredShifts + if (hasShiftCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).distinct().sorted()
+    val visibleForms = state.forms.filter { form -> form.isAvailableForShift(state.selectedShift) }
+        .map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
     val categories = visibleForms.groupBy(ChecklistForm::category).toSortedMap()
     val completed = visibleForms.count(ChecklistForm::completed)
     LazyColumn(
@@ -552,7 +554,7 @@ private fun CategoryScreen(
     onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
     val filtered = state.forms.filter { form ->
-        form.category == category && (state.selectedShift == null || form.shifts.isEmpty() || state.selectedShift in form.shifts)
+        form.category == category && form.isAvailableForShift(state.selectedShift)
     }.map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
     val visible = filtered.flatMap { form ->
         val submissions = form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
@@ -611,7 +613,7 @@ private fun CategoryScreen(
                             formTitle = row.form.title,
                             subtitle = "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
                             icon = Icons.Outlined.CheckCircle,
-                            status = "Tamamlandı",
+                            status = firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
                             onClick = { onSubmission(row.form, submission) },
                         )
                     }
@@ -801,7 +803,7 @@ private fun FormScreen(
     val context = LocalContext.current
     val visibleFields = form.fields.filter { it.isVisible(state.answers, form.fields) }
     val requiredMissing = visibleFields.firstOrNull { field ->
-        (field.required && (!state.answers.containsKey(field.id) || state.answers[field.id] == null || state.answers[field.id] == "")) ||
+        (field.required && field.type != "end" && (!state.answers.containsKey(field.id) || state.answers[field.id] == null || state.answers[field.id] == "")) ||
             (field.measurementMethods.isNotEmpty() && state.answers["__measurement_method__${field.id}"] !in field.measurementMethods)
     }
     val completeCount = visibleFields.count { field ->
@@ -839,12 +841,20 @@ private fun FormScreen(
                     note = state.answers["__note__${field.id}"] as? String ?: "",
                     onNote = { onNote(field, it) },
                     onDate = {
-                        val current = (value as? String)?.split('-')?.mapNotNull(String::toIntOrNull)
+                        val current = (value as? String)?.take(16)?.split(' ')
+                        val currentDate = current?.firstOrNull()?.split('-')?.mapNotNull(String::toIntOrNull)
+                        val currentTime = current?.getOrNull(1)?.split(':')?.mapNotNull(String::toIntOrNull)
                         val today = Calendar.getInstance()
-                        val year = current?.getOrNull(0) ?: today.get(Calendar.YEAR)
-                        val month = current?.getOrNull(1)?.minus(1) ?: today.get(Calendar.MONTH)
-                        val day = current?.getOrNull(2) ?: today.get(Calendar.DAY_OF_MONTH)
-                        DatePickerDialog(context, { _, y, m, d -> onAnswer(field, "%04d-%02d-%02d".format(y, m + 1, d)) }, year, month, day).show()
+                        val year = currentDate?.getOrNull(0) ?: today.get(Calendar.YEAR)
+                        val month = currentDate?.getOrNull(1)?.minus(1) ?: today.get(Calendar.MONTH)
+                        val day = currentDate?.getOrNull(2) ?: today.get(Calendar.DAY_OF_MONTH)
+                        val selectDate: (Int, Int, Int) -> Unit = { y, m, d ->
+                            val date = "%04d-%02d-%02d".format(y, m + 1, d)
+                            if (field.type == "date_time" || field.type == "end") {
+                                TimePickerDialog(context, { _, hour, minute -> onAnswer(field, "$date %02d:%02d".format(hour, minute)) }, currentTime?.getOrNull(0) ?: today.get(Calendar.HOUR_OF_DAY), currentTime?.getOrNull(1) ?: today.get(Calendar.MINUTE), true).show()
+                            } else onAnswer(field, date)
+                        }
+                        DatePickerDialog(context, { _, y, m, d -> selectDate(y, m, d) }, year, month, day).show()
                     },
                 )
             }
@@ -945,6 +955,9 @@ private fun QuestionCard(
                     }
                     "date" -> OutlinedButton(onClick = onDate, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                         Text((value as? String) ?: "Tarih seçin", color = if (value == null) Color.Gray else Ink)
+                    }
+                    "date_time", "end" -> OutlinedButton(onClick = onDate, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Text((value as? String) ?: if (field.type == "end") "Bitiş tarih ve saatini seçin" else "Tarih ve saat seçin", color = if (value == null) Color.Gray else Ink)
                     }
                     else -> OutlinedTextField(
                         value = (value as? String) ?: value?.toString().orEmpty(),
@@ -1167,6 +1180,21 @@ private fun CategoryCard(name: String, formCount: Int, open: Int, done: Int, onC
     }
 }
 
+private fun ChecklistForm.isAvailableForShift(shift: String?): Boolean {
+    if (shift == null) return true
+    if (shift == "2. Vardiya") {
+        val endFields = fields.filter { it.type == "end" }
+        val previousSubmission = submissions.filter { it.shift == "1. Vardiya" }.maxByOrNull { it.submittedAt.orEmpty() }
+        if (endFields.isNotEmpty() && previousSubmission != null) {
+            return endFields.all { field ->
+                val value = previousSubmission.answers[field.id]
+                value == null || value.toString().isBlank()
+            }
+        }
+    }
+    return shifts.isEmpty() || shift in shifts
+}
+
 @Composable
 private fun FormCard(form: ChecklistForm, onClick: () -> Unit) {
     FormCard(
@@ -1176,6 +1204,22 @@ private fun FormCard(form: ChecklistForm, onClick: () -> Unit) {
         status = if (form.hasDraft) "Taslak" else if (form.completed) "Tamamlandı" else "Açık",
         onClick = onClick,
     )
+}
+
+private fun firstAnswerSummary(form: ChecklistForm, submission: CompletedSubmission): String? {
+    val normalizedTitle = java.text.Normalizer.normalize(
+        form.title.lowercase(Locale.forLanguageTag("tr-TR")),
+        java.text.Normalizer.Form.NFD,
+    ).replace("\\p{Mn}+".toRegex(), "")
+    if (!normalizedTitle.contains("cozundurme") && !normalizedTitle.contains("mal kabul")) return null
+
+    val firstField = form.fields.firstOrNull() ?: return null
+    val answer = submission.answers[firstField.id] ?: return null
+    return when (answer) {
+        is Boolean -> if (answer) "Evet" else "Hayır"
+        is List<*> -> answer.filterNotNull().joinToString(", ") { it.toString() }
+        else -> answer.toString().trim()
+    }.takeIf(String::isNotBlank)
 }
 
 @Composable
@@ -1199,7 +1243,18 @@ private fun FormCard(
                 Text(formTitle, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 Text(subtitle, color = Color.Gray, fontSize = 12.sp)
             }
-            status?.let { Text(it, color = if (it == "Tamamlandı") Gold else Color(0xFF9B662A), fontWeight = FontWeight.SemiBold, fontSize = 11.sp) }
+            status?.let {
+                Text(
+                    it,
+                    modifier = Modifier.widthIn(max = 124.dp),
+                    color = if (it == "Açık" || it == "Taslak") Color(0xFF9B662A) else Gold,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                )
+            }
         }
     }
 }
