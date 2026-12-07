@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.tablet_app.data.Branch
 import com.example.tablet_app.data.ChecklistForm
 import com.example.tablet_app.data.FormField
+import com.example.tablet_app.data.FormDraft
 import com.example.tablet_app.data.isVisible
 import com.example.tablet_app.data.SessionUser
 import com.example.tablet_app.data.TestoApiException
@@ -140,8 +141,11 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         if (requestVersion != branchRequestVersion || mutableState.value.branch?.id != branch.id) return
         val availableShifts = result.forms.flatMap(ChecklistForm::shifts).toSet()
         val selectedShift = mutableState.value.selectedShift?.takeIf(availableShifts::contains) ?: availableShifts.sorted().firstOrNull()
+        val formsWithDrafts = result.forms.map { form ->
+            form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, selectedShift))
+        }
         mutableState.update {
-            it.copy(forms = result.forms, date = result.date, selectedShift = selectedShift)
+            it.copy(forms = formsWithDrafts, date = result.date, selectedShift = selectedShift)
         }
     }
 
@@ -161,7 +165,22 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun answer(form: ChecklistForm, field: FormField, value: Any?) {
+    fun createDraft(form: ChecklistForm, allowRepeat: Boolean): FormDraft? {
+        val snapshot = mutableState.value
+        val branch = snapshot.branch ?: return null
+        val draft = repository.createDraft(branch.id, form.id, snapshot.selectedShift, snapshot.date, allowRepeat)
+        mutableState.update { state -> state.copy(forms = state.forms.map { if (it.id == form.id) it.copy(drafts = it.drafts + draft) else it }) }
+        return draft
+    }
+
+    fun beginForm(form: ChecklistForm, draftId: String) {
+        val snapshot = mutableState.value
+        val branchId = snapshot.branch?.id ?: return
+        val answers = repository.readDraft(branchId, form.id, draftId)
+        mutableState.update { it.copy(answers = answers, error = null, notice = null) }
+    }
+
+    fun answer(form: ChecklistForm, draftId: String, field: FormField, value: Any?) {
         val current = mutableState.value.answers
         val candidate = current + (field.id to value)
         val newlyHidden = form.fields.filter { !it.isVisible(candidate, form.fields) }
@@ -174,43 +193,26 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         }.toMap()
         mutableState.update { it.copy(answers = updated, error = null) }
         val branchId = mutableState.value.branch?.id ?: return
-        viewModelScope.launch { repository.saveDraft(branchId, form.id, updated) }
+        repository.saveDraft(branchId, form.id, draftId, updated)
     }
 
-    fun updateNote(form: ChecklistForm, field: FormField, value: String) {
+    fun updateNote(form: ChecklistForm, draftId: String, field: FormField, value: String) {
         val updated = mutableState.value.answers + ("__note__${field.id}" to value)
         mutableState.update { it.copy(answers = updated, error = null) }
         val branchId = mutableState.value.branch?.id ?: return
-        viewModelScope.launch { repository.saveDraft(branchId, form.id, updated) }
+        repository.saveDraft(branchId, form.id, draftId, updated)
     }
 
-    fun beginForm(form: ChecklistForm, startNewOptionalEntry: Boolean = false) {
-        val snapshot = mutableState.value
-        val branchId = snapshot.branch?.id ?: return
-        if (startNewOptionalEntry && form.optional) {
-            repository.clearDraft(branchId, form.id)
-            mutableState.update { it.copy(answers = emptyMap(), error = null, notice = null) }
-            return
-        }
-        val completed = snapshot.selectedShift?.let(form.submissionsByShift::get)
-            ?: form.submissionsByShift.values.maxByOrNull { it.submittedAt.orEmpty() }
-        val answers = completed?.let { submission ->
-            buildMap {
-                putAll(submission.answers)
-                submission.notes.forEach { (id, note) -> put("__note__$id", note) }
-                submission.measurementMethods.forEach { (id, method) -> put("__measurement_method__$id", method) }
-            }
-        } ?: repository.readDraft(branchId, form.id)
-        mutableState.update { it.copy(answers = answers, error = null) }
-    }
-
-    fun saveDraft(form: ChecklistForm) {
+    fun saveDraft(form: ChecklistForm, draftId: String) {
         val snapshot = mutableState.value
         val branchId = snapshot.branch?.id ?: return
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { repository.saveDraftExplicit(branchId, form.id, snapshot.answers) }
+            val saved = withContext(Dispatchers.IO) { repository.saveDraftExplicit(branchId, form.id, draftId, snapshot.answers) }
             mutableState.update {
-                if (saved) it.copy(notice = "Taslak bu tablette kaydedildi.", error = null)
+                if (saved) it.copy(
+                    notice = "Taslak kaydedildi.",
+                    error = null,
+                )
                 else it.copy(error = "Taslak kaydedilemedi. Tekrar deneyin.")
             }
         }
@@ -220,7 +222,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         mutableState.update { it.copy(answers = emptyMap(), error = null) }
     }
 
-    suspend fun submit(form: ChecklistForm): Boolean {
+    suspend fun submit(form: ChecklistForm, draftId: String, allowRepeat: Boolean = false): Boolean {
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return false
         val missing = form.fields.firstOrNull { field ->
@@ -255,8 +257,8 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
             val measurementMethods = form.fields.filter { it.isVisible(snapshot.answers, form.fields) && it.measurementMethods.isNotEmpty() }.mapNotNull { field ->
                 (snapshot.answers["__measurement_method__${field.id}"] as? String)?.takeIf { it in field.measurementMethods }?.let { field.id to it }
             }.toMap()
-            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods)
-            repository.clearDraft(branch.id, form.id)
+            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods, allowRepeat)
+            repository.clearDraft(branch.id, form.id, draftId)
             mutableState.update { it.copy(answers = emptyMap(), notice = "Form başarıyla gönderildi.") }
             loadBranchForms(token, branch, branchRequestVersion)
             true

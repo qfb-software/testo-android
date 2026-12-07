@@ -45,6 +45,18 @@ data class ChecklistForm(
     val completedShifts: List<String> = emptyList(),
     val submissionsByShift: Map<String, CompletedSubmission> = emptyMap(),
     val submissionCountByShift: Map<String, Int> = emptyMap(),
+    val submissions: List<CompletedSubmission> = emptyList(),
+    val drafts: List<FormDraft> = emptyList(),
+) {
+    val hasDraft: Boolean get() = drafts.isNotEmpty()
+}
+
+data class FormDraft(
+    val id: String,
+    val shift: String?,
+    val date: String,
+    val allowRepeat: Boolean,
+    val createdAt: String,
 )
 
 data class CompletedSubmission(
@@ -52,6 +64,9 @@ data class CompletedSubmission(
     val notes: Map<String, String>,
     val measurementMethods: Map<String, String>,
     val submittedAt: String?,
+    val id: Long = 0,
+    val shift: String? = null,
+    val user: String? = null,
 )
 
 data class FormList(val date: String, val forms: List<ChecklistForm>)
@@ -125,6 +140,23 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
     val submissionCountByShift = optJSONObject("submission_count_by_shift")?.let { counts ->
         counts.keys().asSequence().associateWith { shift -> counts.optInt(shift, 0) }
     }.orEmpty()
+    val submissionArray = optJSONArray("submissions")
+    val submissionHistory = (submissionArray ?: JSONArray()).objects().map { entry ->
+        val answers = entry.optJSONObject("answers") ?: JSONObject()
+        CompletedSubmission(
+            id = entry.optLong("id"),
+            shift = entry.nullableString("shift"),
+            user = entry.nullableString("user"),
+            answers = answers.toAnyMap().filterKeys { it != "__measurement_methods" },
+            notes = entry.optJSONObject("notes")?.toStringMap().orEmpty(),
+            measurementMethods = answers.optJSONObject("__measurement_methods")?.toStringMap().orEmpty(),
+            submittedAt = entry.nullableString("submitted_at"),
+        )
+    }.ifEmpty {
+        if (submissionArray != null) emptyList() else submissionsByShift.entries.mapIndexed { index, (shift, submission) ->
+            submission.copy(id = -(index + 1L), shift = shift)
+        }
+    }
     return ChecklistForm(
         id = getLong("id"),
         title = optString("title"),
@@ -138,10 +170,11 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
         completedShifts = (optJSONArray("completed_shifts") ?: JSONArray()).let { list -> List(list.length()) { index -> list.getString(index) } },
         submissionsByShift = submissionsByShift,
         submissionCountByShift = submissionCountByShift,
+        submissions = submissionHistory,
     )
 }
 
-private fun JSONObject.toAnyMap(): Map<String, Any?> = keys().asSequence().associateWith { key ->
+internal fun JSONObject.toAnyMap(): Map<String, Any?> = keys().asSequence().associateWith { key ->
     opt(key).let { if (it === JSONObject.NULL) null else it }
 }
 

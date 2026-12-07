@@ -97,6 +97,8 @@ import androidx.navigation3.ui.NavDisplay
 import com.example.tablet_app.data.Branch
 import com.example.tablet_app.data.ChecklistForm
 import com.example.tablet_app.data.FormField
+import com.example.tablet_app.data.FormDraft
+import com.example.tablet_app.data.CompletedSubmission
 import com.example.tablet_app.data.isVisible
 import com.example.tablet_app.data.TrainingDocument
 import com.example.tablet_app.ui.TabletState
@@ -107,12 +109,13 @@ import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
-private val Ink = Color(0xFF20292D)
-private val Sage = Color(0xFF003B4A)
-private val Paper = Color(0xFFECEFF0)
-private val Line = Color(0xFFD3D9DB)
-private val Mist = Color(0xFFE3E8EA)
-private val Sand = Color(0xFFF1E9DD)
+private val Ink = Color(0xFF26211B)
+private val Gold = Color(0xFF8A5B17)
+private val GoldLight = Color(0xFFD4A34A)
+private val Paper = Color(0xFFF7F4EE)
+private val Line = Color(0xFFE3DCCF)
+private val Mist = Color(0xFFF0EADF)
+private val Sand = Color(0xFFF5E8CF)
 private val ContentMaxWidth = 1120.dp
 
 @Serializable
@@ -125,7 +128,19 @@ private data object HomeRoute : AppRoute
 private data class CategoryRoute(val category: String) : AppRoute
 
 @Serializable
-private data class FormRoute(val formId: Long, val newOptionalEntry: Boolean = false) : AppRoute
+private data class FormRoute(
+    val formId: Long,
+    val draftId: String? = null,
+    val allowRepeat: Boolean = false,
+    val submissionId: Long? = null,
+) : AppRoute
+
+private data class CategoryFormRow(
+    val form: ChecklistForm,
+    val submission: CompletedSubmission? = null,
+    val draft: FormDraft? = null,
+    val key: String,
+)
 
 @Serializable
 private data object GuideRoute : AppRoute
@@ -141,9 +156,9 @@ class MainActivity : ComponentActivity() {
 private fun TestoTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
-            primary = Sage,
+            primary = Gold,
             onPrimary = Color.White,
-            secondary = Ink,
+            secondary = GoldLight,
             background = Paper,
             surface = Color.White,
             onSurface = Ink,
@@ -177,13 +192,6 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 900
     var activeTab by rememberSaveable { mutableStateOf("forms") }
-    val selectedFormRoute = backStack.lastOrNull() as? FormRoute
-    val selectedForm = selectedFormRoute?.let { route ->
-        state.forms.firstOrNull { it.id == route.formId }?.let { form ->
-            form.copy(completed = !route.newOptionalEntry && if (state.selectedShift == null) form.completed else state.selectedShift in form.completedShifts)
-        }
-    }
-
     BackHandler(enabled = backStack.size > 1) { backStack.removeLastOrNull() }
 
     Scaffold(
@@ -284,38 +292,54 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                     wide = wide,
                                     onBack = { backStack.removeLastOrNull() },
                                     onRefresh = viewModel::refreshBranchData,
-                                    onForm = { form, newOptionalEntry -> viewModel.beginForm(form, newOptionalEntry); backStack.add(FormRoute(form.id, newOptionalEntry)) },
+                                    onForm = { form, draft ->
+                                        val selectedDraft = draft ?: viewModel.createDraft(form, allowRepeat = true)
+                                        if (selectedDraft != null) {
+                                            viewModel.beginForm(form, selectedDraft.id)
+                                            backStack.add(FormRoute(form.id, selectedDraft.id, selectedDraft.allowRepeat))
+                                        }
+                                    },
+                                    onSubmission = { form, submission -> backStack.add(FormRoute(form.id, submissionId = submission.id)) },
                                 )
                             }
                             is FormRoute -> NavEntry(key) {
                                 val route = key
                                 val form = state.forms.firstOrNull { it.id == route.formId }
+                                val submission = route.submissionId?.let { id -> form?.submissions?.firstOrNull { it.id == id } }
                                 if (form == null) {
                                     EmptyState(
                                         title = "Form bulunamadı",
                                         message = "Şube planı yenilenmiş olabilir. Geri dönüp listeyi yenileyin.",
                                         icon = Icons.Outlined.Info,
                                     )
-                                } else {
-                                    if (form.completed) {
+                                } else if (route.submissionId != null) {
+                                    if (submission != null) {
                                         CompletedFormScreen(
                                             form = form,
-                                            state = state,
+                                            submission = submission,
+                                            date = state.date,
                                             wide = wide,
-                                            onBack = { viewModel.pauseForm(); backStack.removeLastOrNull() },
+                                            onBack = { backStack.removeLastOrNull() },
                                         )
+                                    } else {
+                                        EmptyState(title = "Gönderim bulunamadı", message = "Liste yenilenmiş olabilir. Yenileyip tekrar deneyin.", icon = Icons.Outlined.Info)
+                                    }
+                                } else {
+                                    val draftId = route.draftId
+                                    if (draftId == null) {
+                                        EmptyState(title = "Taslak bulunamadı", message = "Form listesinden yeni bir taslak başlatın.", icon = Icons.Outlined.Info)
                                     } else {
                                         FormScreen(
                                             form = form,
                                             state = state,
                                             wide = wide,
                                             onBack = { viewModel.pauseForm(); backStack.removeLastOrNull() },
-                                            onAnswer = { field, value -> viewModel.answer(form, field, value) },
-                                            onNote = { field, value -> viewModel.updateNote(form, field, value) },
-                                            onSaveDraft = { viewModel.saveDraft(form) },
+                                            onAnswer = { field, value -> viewModel.answer(form, draftId, field, value) },
+                                            onNote = { field, value -> viewModel.updateNote(form, draftId, field, value) },
+                                            onSaveDraft = { viewModel.saveDraft(form, draftId) },
                                             onSubmit = {
                                                 scope.launch {
-                                                    if (viewModel.submit(form)) backStack.removeLastOrNull()
+                                                    if (viewModel.submit(form, draftId, route.allowRepeat)) backStack.removeLastOrNull()
                                                 }
                                             },
                                         )
@@ -373,7 +397,7 @@ private fun AppTopBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = Sage)
+                Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = Gold)
                 Spacer(Modifier.width(8.dp))
                 Box {
                     TextButton(onClick = { expanded = true }, modifier = Modifier.widthIn(max = 360.dp)) {
@@ -399,7 +423,7 @@ private fun AppTopBar(
         },
         actions = {
             IconButton(onClick = onRefresh) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Şubeyi ve formları yenile", tint = Sage)
+                Icon(Icons.Outlined.Refresh, contentDescription = "Şubeyi ve formları yenile", tint = Gold)
             }
             Text(userName, color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp))
             TextButton(onClick = onLogout) { Text("Çıkış", color = Ink) }
@@ -524,13 +548,25 @@ private fun CategoryScreen(
     wide: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onForm: (ChecklistForm, Boolean) -> Unit,
+    onForm: (ChecklistForm, FormDraft?) -> Unit,
+    onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
     val filtered = state.forms.filter { form ->
         form.category == category && (state.selectedShift == null || form.shifts.isEmpty() || state.selectedShift in form.shifts)
     }.map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
-    val available = filtered.filter(ChecklistForm::optional)
-    val visible = filtered.filter { !it.optional || it.completed }
+    val visible = filtered.flatMap { form ->
+        val submissions = form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
+        buildList {
+            form.drafts.filter { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift }
+                .forEach { draft -> add(CategoryFormRow(form, draft = draft, key = "draft-${draft.id}")) }
+            // Submission IDs from the legacy `submissions_by_shift` fallback are
+            // generated per form, so the same negative ID can appear on several
+            // forms. Include the form ID to keep LazyColumn keys globally unique.
+            submissions.forEach { submission -> add(CategoryFormRow(form, submission = submission, key = "submission-${form.id}-${submission.id}")) }
+            if (submissions.isEmpty() && form.drafts.none { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift } && !form.optional) add(CategoryFormRow(form, key = "form-${form.id}"))
+        }
+    }
+    val available = filtered
     var showOptional by rememberSaveable(category) { mutableStateOf(false) }
     if (showOptional) {
         OptionalFormsDialog(
@@ -538,7 +574,7 @@ private fun CategoryScreen(
             forms = available,
             selectedShift = state.selectedShift,
             onDismiss = { showOptional = false },
-            onSelect = { form -> showOptional = false; onForm(form, true) },
+            onSelect = { form -> showOptional = false; onForm(form, null) },
         )
     }
     Box(Modifier.fillMaxSize()) {
@@ -549,8 +585,8 @@ private fun CategoryScreen(
                 Eyebrow("KONTROL KATEGORİSİ")
                 Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text("${visible.count(ChecklistForm::completed)}/${visible.size} tamamlandı", color = Sage, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-            IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Sage) }
+            Text("${visible.count { it.submission != null }} tamamlandı · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
         }
         HorizontalDivider(color = Line)
         LazyColumn(
@@ -566,12 +602,36 @@ private fun CategoryScreen(
             if (visible.isEmpty()) {
                 item { EmptyState("Bu kategoride form yok", "Vardiya filtresini kontrol edip listeyi yenileyin.", Icons.Outlined.Info, action = "Yenile", onAction = onRefresh) }
             }
-            items(visible, key = ChecklistForm::id) { form ->
-                FormCard(form = form, onClick = { onForm(form, false) })
+            items(visible, key = CategoryFormRow::key) { row ->
+                when {
+                    row.submission != null -> {
+                        val submission = row.submission
+                        val submittedAt = submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Gönderim saati yok"
+                        FormCard(
+                            formTitle = row.form.title,
+                            subtitle = "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
+                            icon = Icons.Outlined.CheckCircle,
+                            status = "Tamamlandı",
+                            onClick = { onSubmission(row.form, submission) },
+                        )
+                    }
+                    row.draft != null -> {
+                        val draft = row.draft
+                        val createdAt = draft.createdAt.toLongOrNull()?.let { java.text.SimpleDateFormat("dd.MM HH:mm", Locale.forLanguageTag("tr-TR")).format(java.util.Date(it)) } ?: ""
+                        FormCard(
+                            formTitle = row.form.title,
+                            subtitle = "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
+                            icon = Icons.Outlined.Info,
+                            status = "Taslak",
+                            onClick = { onForm(row.form, draft) },
+                        )
+                    }
+                    else -> FormCard(form = row.form, onClick = { onForm(row.form, null) })
+                }
             }
         }
     }
-    androidx.compose.material3.FloatingActionButton(onClick = { showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = Sage, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
+    androidx.compose.material3.FloatingActionButton(onClick = { showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = Gold, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
     }
 }
 
@@ -594,20 +654,20 @@ private fun OptionalFormsDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(shape = RoundedCornerShape(13.dp), color = Mist) {
                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            Text("+", fontSize = 28.sp, color = Sage, fontWeight = FontWeight.Medium)
+                            Text("+", fontSize = 28.sp, color = Gold, fontWeight = FontWeight.Medium)
                         }
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Serbest form ekle", color = Ink, fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                        Text("Form ekle", color = Ink, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                         Text(category, color = Color.Gray, fontSize = 13.sp)
                     }
-                    TextButton(onClick = onDismiss) { Text("Kapat", color = Sage) }
+                    TextButton(onClick = onDismiss) { Text("Kapat", color = Gold) }
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    if (forms.isEmpty()) "Bu kategoride eklenebilecek serbest form bulunmuyor." else "Doldurmak istediğiniz formu seçin.",
-                    color = Color(0xFF68777A), fontSize = 14.sp, lineHeight = 20.sp,
+                    if (forms.isEmpty()) "Bu vardiyaya atanmış form bulunmuyor." else "Zorunlu veya serbest formları yeni bir kayıt olarak başlatın.",
+                    color = Color(0xFF756B5C), fontSize = 14.sp, lineHeight = 20.sp,
                 )
                 if (forms.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
@@ -629,10 +689,10 @@ private fun OptionalFormsDialog(
                                         Spacer(Modifier.height(4.dp))
                                         val count = selectedShift?.let { form.submissionCountByShift[it] ?: 0 }
                                             ?: form.submissionCountByShift.values.sum()
-                                        Text("${form.fields.size} soru  ·  ${if (count > 0) "$count kayıt · yeni kayıt ekle" else "Yeni kayıt oluştur"}", color = Color(0xFF748287), fontSize = 12.sp)
+                                        Text("${if (form.optional) "Serbest" else "Zorunlu"}  ·  ${form.fields.size} soru  ·  ${form.drafts.size} taslak${if (count > 0) " · $count tamamlanan" else ""} · yeni taslak oluştur", color = Color(0xFF807565), fontSize = 12.sp)
                                     }
                                     Spacer(Modifier.width(12.dp))
-                                    Text("›", color = Sage, fontSize = 25.sp)
+                                    Text("›", color = Gold, fontSize = 25.sp)
                                 }
                             }
                         }
@@ -646,13 +706,12 @@ private fun OptionalFormsDialog(
 @Composable
 private fun CompletedFormScreen(
     form: ChecklistForm,
-    state: TabletState,
+    submission: CompletedSubmission,
+    date: String,
     wide: Boolean,
     onBack: () -> Unit,
 ) {
-    val submission = state.selectedShift?.let(form.submissionsByShift::get)
-        ?: form.submissionsByShift.values.maxByOrNull { it.submittedAt.orEmpty() }
-    val visibleFields = form.fields.filter { it.isVisible(state.answers, form.fields) }
+    val visibleFields = form.fields.filter { it.isVisible(submission.answers, form.fields) }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (wide) 26.dp else 12.dp, vertical = 6.dp),
@@ -660,11 +719,11 @@ private fun CompletedFormScreen(
         ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Formlara dön") }
             Column(Modifier.weight(1f)) {
-                Eyebrow("${state.selectedShift ?: submission?.let { form.submissionsByShift.entries.firstOrNull { it.value == submission }?.key } ?: "Vardiya"}  ·  ${state.date}")
+                Eyebrow("${submission.shift ?: "Vardiya"}  ·  $date")
                 Text(form.title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Surface(color = Color(0xFFE8F2EC), shape = RoundedCornerShape(30.dp)) {
-                Text("Tamamlandı", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Sage, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Surface(color = Color(0xFFF6EBD7), shape = RoundedCornerShape(30.dp)) {
+                Text("Tamamlandı", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         HorizontalDivider(color = Line)
@@ -674,28 +733,22 @@ private fun CompletedFormScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Surface(color = Color(0xFFF1F5F2), shape = RoundedCornerShape(14.dp)) {
+                Surface(color = Color(0xFFFAF5EA), shape = RoundedCornerShape(14.dp)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Sage)
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Gold)
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text("Yanıtlar kaydedildi", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(submission?.submittedAt?.replace('T', ' ')?.take(16) ?: "${visibleFields.size} soru", color = Color.Gray, fontSize = 12.sp)
+                            Text(submission.submittedAt?.replace('T', ' ')?.take(16) ?: "${visibleFields.size} soru", color = Color.Gray, fontSize = 12.sp)
                         }
                     }
                 }
             }
-            if (submission == null) {
-                item {
-                    EmptyState(
-                        title = "Yanıtlar yüklenemedi",
-                        message = "Form tamamlandı olarak işaretli, ancak kayıtlı yanıtlar API'den gelmedi. Verileri yenileyip tekrar açın.",
-                        icon = Icons.Outlined.Info,
-                    )
-                }
+            if (submission.answers.isEmpty()) {
+                item { EmptyState(title = "Bu gönderimde cevap bulunmuyor", message = "Gönderim kaydı korunuyor; formun cevap alanları boş kaydedilmiş.", icon = Icons.Outlined.Info) }
             } else {
                 items(visibleFields, key = FormField::id) { field ->
-                    val answer = state.answers[field.id]
+                    val answer = submission.answers[field.id]
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -715,11 +768,11 @@ private fun CompletedFormScreen(
                                 fontSize = 15.sp,
                                 lineHeight = 21.sp,
                             )
-                            state.answers["__measurement_method__${field.id}"]?.let { method ->
-                                Text("Ölçüm şekli: $method", color = Color(0xFF596C62), fontSize = 12.sp)
+                            submission.measurementMethods[field.id]?.let { method ->
+                                Text("Ölçüm şekli: $method", color = Color(0xFF6F6250), fontSize = 12.sp)
                             }
-                            (state.answers["__note__${field.id}"] as? String)?.takeIf(String::isNotBlank)?.let { note ->
-                                Text("Açıklama: $note", color = Color(0xFF596C62), fontSize = 12.sp, lineHeight = 18.sp)
+                            submission.notes[field.id]?.takeIf(String::isNotBlank)?.let { note ->
+                                Text("Açıklama: $note", color = Color(0xFF6F6250), fontSize = 12.sp, lineHeight = 18.sp)
                             }
                         }
                     }
@@ -763,7 +816,7 @@ private fun FormScreen(
                 Eyebrow("${form.category}  ·  ${state.date}")
                 Text(form.title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text("$completeCount/${form.fields.size}", color = Sage, fontWeight = FontWeight.Bold)
+            Text("$completeCount/${form.fields.size}", color = Gold, fontWeight = FontWeight.Bold)
         }
         HorizontalDivider(color = Line)
         LazyColumn(
@@ -801,14 +854,13 @@ private fun FormScreen(
                 Modifier.fillMaxWidth().padding(horizontal = if (wide) 30.dp else 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onBack) { Text("Duraklat") }
                 TextButton(onClick = onSaveDraft, enabled = !state.busy) { Text("Taslağı kaydet") }
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = onSubmit,
                     enabled = !state.busy,
                     shape = RoundedCornerShape(13.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Sage),
+                    colors = ButtonDefaults.buttonColors(containerColor = Gold),
                 ) {
                     Text(if (state.busy) "Gönderiliyor…" else if (requiredMissing == null) "Formu tamamla" else "Eksik soruya git ($completeCount/${form.fields.size})", fontWeight = FontWeight.SemiBold)
                 }
@@ -841,9 +893,9 @@ private fun QuestionCard(
         border = BorderStroke(1.dp, Line),
     ) {
         Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().background(if (expanded) Sage else Color(0xFF718087)).clickable(onClick = onToggle).padding(16.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.fillMaxWidth().background(if (expanded) Gold else Color(0xFF8E867A)).clickable(onClick = onToggle).padding(16.dp), verticalAlignment = Alignment.Top) {
                 Surface(color = Mist, shape = RoundedCornerShape(9.dp)) {
-                    Text(number.toString().padStart(2, '0'), modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), color = Sage, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(number.toString().padStart(2, '0'), modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp), color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -851,7 +903,7 @@ private fun QuestionCard(
                     Spacer(Modifier.height(4.dp))
                     Text(if (field.required) "Zorunlu soru" else "İsteğe bağlı", color = Color.LightGray, fontSize = 12.sp)
                 }
-                if (value != null && value != "") Icon(Icons.Outlined.CheckCircle, null, tint = Sage, modifier = Modifier.size(20.dp))
+                if (value != null && value != "") Icon(Icons.Outlined.CheckCircle, null, tint = Gold, modifier = Modifier.size(20.dp))
             }
             if (expanded) {
                 Column(Modifier.padding(16.dp)) {
@@ -975,10 +1027,10 @@ private fun AnswerChoice(label: String, selected: Boolean, modifier: Modifier = 
         modifier = modifier.clickable(onClick = onClick),
         color = if (selected) Mist else Color.White,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (selected) Sage else Line),
+        border = BorderStroke(1.dp, if (selected) Gold else Line),
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.Info, contentDescription = null, tint = Sage, modifier = Modifier.size(18.dp))
+            Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.Info, contentDescription = null, tint = Gold, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
             Text(label, color = Ink, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
         }
@@ -998,7 +1050,7 @@ private fun GuideScreen(
                 Text("Eğitim kütüphanesi", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                 Text("Şubeniz için yayınlanan el kitapları ve görsel yönergeler.", color = Color.Gray)
             }
-            IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Belgeleri yenile", tint = Sage) }
+            IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Belgeleri yenile", tint = Gold) }
         }
         if (documents.isEmpty()) {
             EmptyState("Henüz yayınlanmış bir kaynak yok.", "Yayınlanan PDF, Word ve görsel yönergeler burada görünür.", Icons.Outlined.Info)
@@ -1024,13 +1076,13 @@ private fun LoginUnused() = Unit
 @Composable
 private fun FullscreenLoading() {
     Surface(Modifier.fillMaxSize(), color = Paper) {
-        Box(contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Sage) }
+        Box(contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
     }
 }
 
 @Composable
 private fun LinearLoading() {
-    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth(), color = Sage, trackColor = Mist)
+    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth(), color = Gold, trackColor = Mist)
 }
 
 @Composable
@@ -1049,7 +1101,7 @@ private fun MessageBanner(text: String, isError: Boolean, onClose: () -> Unit) {
 
 @Composable
 private fun Eyebrow(text: String) {
-    Text(text, color = Sage, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+    Text(text, color = Gold, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
 }
 
 @Composable
@@ -1088,10 +1140,10 @@ private fun ShiftButton(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun CategoryCard(name: String, formCount: Int, open: Int, done: Int, onClick: () -> Unit) {
     val accent = when {
-        name.contains("gıda", ignoreCase = true) -> Color(0xFF008477)
-        name.contains("mal kabul", ignoreCase = true) -> Color(0xFF594196)
-        name.contains("genel", ignoreCase = true) -> Color(0xFF80A92B)
-        else -> Color(0xFF14709A)
+        name.contains("gıda", ignoreCase = true) -> Gold
+        name.contains("mal kabul", ignoreCase = true) -> Color(0xFFB9852E)
+        name.contains("genel", ignoreCase = true) -> Color(0xFFD4A34A)
+        else -> Color(0xFF70502A)
     }
     ElevatedCard(
         onClick = onClick,
@@ -1120,8 +1172,8 @@ private fun FormCard(form: ChecklistForm, onClick: () -> Unit) {
     FormCard(
         formTitle = form.title,
         subtitle = "${form.fields.size} soru  ·  ${form.folder}",
-        icon = if (form.completed) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
-        status = if (form.completed) "Tamamlandı" else "Açık",
+        icon = if (form.completed && !form.hasDraft) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
+        status = if (form.hasDraft) "Taslak" else if (form.completed) "Tamamlandı" else "Açık",
         onClick = onClick,
     )
 }
@@ -1141,13 +1193,13 @@ private fun FormCard(
         colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Sage)
+            Icon(icon, null, tint = Gold)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(formTitle, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 Text(subtitle, color = Color.Gray, fontSize = 12.sp)
             }
-            status?.let { Text(it, color = if (it == "Tamamlandı") Sage else Color(0xFF9B662A), fontWeight = FontWeight.SemiBold, fontSize = 11.sp) }
+            status?.let { Text(it, color = if (it == "Tamamlandı") Gold else Color(0xFF9B662A), fontWeight = FontWeight.SemiBold, fontSize = 11.sp) }
         }
     }
 }
@@ -1167,7 +1219,7 @@ private fun EmptyState(
         border = BorderStroke(1.dp, Line),
     ) {
         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, tint = Sage, modifier = Modifier.size(30.dp))
+            Icon(icon, null, tint = Gold, modifier = Modifier.size(30.dp))
             Spacer(Modifier.height(12.dp))
             Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))

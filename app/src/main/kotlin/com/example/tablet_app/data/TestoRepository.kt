@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 class TestoApiException(val statusCode: Int, override val message: String) : Exception(message)
 
@@ -25,29 +26,79 @@ class TestoRepository(context: Context) {
 
     fun saveBranchId(id: Long) = preferences.edit().putLong("branch-id", id).apply()
 
-    fun readDraft(branchId: Long, formId: Long): Map<String, Any?> {
-        val key = "draft.$branchId.$formId"
-        val raw = preferences.getString(key, null) ?: return emptyMap()
-        return runCatching {
-            val json = JSONObject(raw)
-            json.keys().asSequence().associateWith { id -> json.opt(id).takeUnless { it === JSONObject.NULL } }
-        }.getOrDefault(emptyMap())
+    fun createDraft(branchId: Long, formId: Long, shift: String?, date: String, allowRepeat: Boolean): FormDraft {
+        val id = UUID.randomUUID().toString()
+        val createdAt = System.currentTimeMillis().toString()
+        val value = JSONObject()
+            .put("id", id).put("branch_id", branchId).put("form_id", formId)
+            .put("shift", shift ?: JSONObject.NULL).put("date", date)
+            .put("allow_repeat", allowRepeat).put("created_at", createdAt)
+            .put("answers", JSONObject())
+        preferences.edit().putString(draftKey(branchId, formId, id), value.toString()).commit()
+        return FormDraft(id, shift, date, allowRepeat, createdAt)
     }
 
-    fun saveDraft(branchId: Long, formId: Long, answers: Map<String, Any?>) {
-        val json = JSONObject()
-        answers.forEach { (key, value) -> if (value != null) json.put(key, value) }
-        preferences.edit().putString("draft.$branchId.$formId", json.toString()).apply()
+    fun listDrafts(branchId: Long, formId: Long, date: String, shift: String?): List<FormDraft> {
+        migrateLegacyDraft(branchId, formId)
+        val prefix = "draft.$branchId.$formId."
+        return preferences.all.entries.asSequence()
+            .filter { it.key.startsWith(prefix) && it.value is String }
+            .mapNotNull { (key, raw) -> runCatching { JSONObject(raw as String) }.getOrNull()?.let { json ->
+                FormDraft(
+                    id = json.optString("id", key.removePrefix(prefix)),
+                    shift = json.optString("shift").takeIf { it.isNotBlank() && it != "null" },
+                    date = json.optString("date"),
+                    allowRepeat = json.optBoolean("allow_repeat", true),
+                    createdAt = json.optString("created_at", "0"),
+                )
+            } }
+            .filter { (it.date.isBlank() || it.date == date) && (it.shift == null || shift == null || it.shift == shift) }
+            .sortedBy { it.createdAt }
+            .toList()
     }
 
-    fun saveDraftExplicit(branchId: Long, formId: Long, answers: Map<String, Any?>): Boolean {
-        val json = JSONObject()
-        answers.forEach { (key, value) -> if (value != null) json.put(key, value) }
-        return preferences.edit().putString("draft.$branchId.$formId", json.toString()).commit()
+    fun readDraft(branchId: Long, formId: Long, draftId: String): Map<String, Any?> =
+        readDraftObject(branchId, formId, draftId)?.optJSONObject("answers")?.toAnyMap().orEmpty()
+
+    fun saveDraft(branchId: Long, formId: Long, draftId: String, answers: Map<String, Any?>) {
+        updateDraft(branchId, formId, draftId, answers)?.let { value ->
+            preferences.edit().putString(draftKey(branchId, formId, draftId), value.toString()).apply()
+        }
     }
 
-    fun clearDraft(branchId: Long, formId: Long) =
-        preferences.edit().remove("draft.$branchId.$formId").apply()
+    fun saveDraftExplicit(branchId: Long, formId: Long, draftId: String, answers: Map<String, Any?>): Boolean {
+        val value = updateDraft(branchId, formId, draftId, answers) ?: return false
+        return preferences.edit().putString(draftKey(branchId, formId, draftId), value.toString()).commit()
+    }
+
+    fun clearDraft(branchId: Long, formId: Long, draftId: String) {
+        preferences.edit().remove(draftKey(branchId, formId, draftId)).apply()
+    }
+
+    private fun updateDraft(branchId: Long, formId: Long, draftId: String, answers: Map<String, Any?>): JSONObject? {
+        val value = readDraftObject(branchId, formId, draftId) ?: return null
+        val answerJson = JSONObject()
+        answers.forEach { (key, answer) -> if (answer != null) answerJson.put(key, answer) }
+        return value.put("answers", answerJson).put("updated_at", System.currentTimeMillis().toString())
+    }
+
+    private fun readDraftObject(branchId: Long, formId: Long, draftId: String): JSONObject? =
+        preferences.getString(draftKey(branchId, formId, draftId), null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    private fun migrateLegacyDraft(branchId: Long, formId: Long) {
+        val legacyKey = "draft.$branchId.$formId"
+        val raw = preferences.getString(legacyKey, null) ?: return
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis().toString()
+        val legacyAnswers = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val migrated = JSONObject()
+            .put("id", id).put("branch_id", branchId).put("form_id", formId)
+            .put("shift", JSONObject.NULL).put("date", "").put("allow_repeat", true)
+            .put("created_at", now).put("answers", legacyAnswers)
+        preferences.edit().putString(draftKey(branchId, formId, id), migrated.toString()).remove(legacyKey).commit()
+    }
+
+    private fun draftKey(branchId: Long, formId: Long, draftId: String) = "draft.$branchId.$formId.$draftId"
 
     suspend fun login(email: String, password: String): SignedIn {
         val body = JSONObject()
@@ -93,13 +144,13 @@ class TestoRepository(context: Context) {
         }
     }
 
-    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>, measurementMethods: Map<String, String>) {
+    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>, measurementMethods: Map<String, String>, allowRepeat: Boolean = false) {
         val encodedAnswers = JSONObject()
         answers.forEach { (id, answer) -> if (answer != null) encodedAnswers.put(id, answer) }
         request(
             "/tablet/branches/$branchId/forms/$formId/submit",
             method = "POST",
-            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)).put("measurement_methods", JSONObject(measurementMethods)),
+            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)).put("measurement_methods", JSONObject(measurementMethods)).put("repeat", allowRepeat),
             token = token,
         )
     }
