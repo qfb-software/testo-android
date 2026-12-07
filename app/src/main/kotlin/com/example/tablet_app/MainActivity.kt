@@ -300,6 +300,13 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                             backStack.add(FormRoute(form.id, selectedDraft.id, selectedDraft.allowRepeat))
                                         }
                                     },
+                                    onContinue = { form, submission ->
+                                        val draft = viewModel.createDraft(form, allowRepeat = true, sourceSubmission = submission)
+                                        if (draft != null) {
+                                            viewModel.beginForm(form, draft.id)
+                                            backStack.add(FormRoute(form.id, draft.id, draft.allowRepeat))
+                                        }
+                                    },
                                     onSubmission = { form, submission -> backStack.add(FormRoute(form.id, submissionId = submission.id)) },
                                 )
                             }
@@ -503,7 +510,7 @@ private fun HomeScreen(
     val hasShiftCarryForms = state.forms.any { form -> form.fields.any { it.type == "end" } }
     val shifts = (configuredShifts + if (hasShiftCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).distinct().sorted()
     val visibleForms = state.forms.filter { form -> form.isAvailableForShift(state.selectedShift) }
-        .map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
+        .map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val categories = visibleForms.groupBy(ChecklistForm::category).toSortedMap()
     val completed = visibleForms.count(ChecklistForm::completed)
     LazyColumn(
@@ -551,29 +558,40 @@ private fun CategoryScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onForm: (ChecklistForm, FormDraft?) -> Unit,
+    onContinue: (ChecklistForm, CompletedSubmission) -> Unit,
     onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
     val filtered = state.forms.filter { form ->
         form.category == category && form.isAvailableForShift(state.selectedShift)
-    }.map { it.copy(completed = if (state.selectedShift == null) it.completed else state.selectedShift in it.completedShifts) }
+    }.map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val visible = filtered.flatMap { form ->
-        val submissions = form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
-        buildList {
+        val carryCompletion = form.completedCarrySubmission()
+        val completedCarryForShift = carryCompletion != null && state.selectedShift in listOf("1. Vardiya", "2. Vardiya")
+        val submissions = if (completedCarryForShift) {
+            listOf(carryCompletion.copy(shift = state.selectedShift))
+        } else {
+            form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
+        }
+            .filterNot { submission -> form.drafts.any { it.sourceSubmissionId == submission.id } }
+        val drafts = if (completedCarryForShift && state.selectedShift != null) emptyList() else
             form.drafts.filter { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift }
-                .forEach { draft -> add(CategoryFormRow(form, draft = draft, key = "draft-${draft.id}")) }
+        buildList {
+            drafts.forEach { draft -> add(CategoryFormRow(form, draft = draft, key = "draft-${draft.id}")) }
             // Submission IDs from the legacy `submissions_by_shift` fallback are
             // generated per form, so the same negative ID can appear on several
             // forms. Include the form ID to keep LazyColumn keys globally unique.
             submissions.forEach { submission -> add(CategoryFormRow(form, submission = submission, key = "submission-${form.id}-${submission.id}")) }
-            if (submissions.isEmpty() && form.drafts.none { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift } && !form.optional) add(CategoryFormRow(form, key = "form-${form.id}"))
+            if (submissions.isEmpty() && drafts.isEmpty() && (!form.optional || (state.selectedShift == "2. Vardiya" && form.openCarrySubmission() != null))) add(CategoryFormRow(form, key = "form-${form.id}"))
         }
     }
     val available = filtered
+    val secondShiftSelected = state.selectedShift == "2. Vardiya"
+    val secondShiftOpen = state.branch?.isShiftOpen("2. Vardiya") ?: true
     var showOptional by rememberSaveable(category) { mutableStateOf(false) }
     if (showOptional) {
         OptionalFormsDialog(
             category = category,
-            forms = available,
+            forms = if (secondShiftSelected && !secondShiftOpen) emptyList() else available,
             selectedShift = state.selectedShift,
             onDismiss = { showOptional = false },
             onSelect = { form -> showOptional = false; onForm(form, null) },
@@ -587,7 +605,7 @@ private fun CategoryScreen(
                 Eyebrow("KONTROL KATEGORİSİ")
                 Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text("${visible.count { it.submission != null }} tamamlandı · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            Text("${visible.count { it.submission != null && !it.form.isOpenEndSubmission(it.submission) }} tamamlandı · ${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) || (state.selectedShift == "2. Vardiya" && it.form.openCarrySubmission() != null) }} işlemde · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
         }
         HorizontalDivider(color = Line)
@@ -609,31 +627,67 @@ private fun CategoryScreen(
                     row.submission != null -> {
                         val submission = row.submission
                         val submittedAt = submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Gönderim saati yok"
+                        val ongoing = row.form.isOpenEndSubmission(submission)
+                        val canContinueHere = ongoing && state.selectedShift == "2. Vardiya"
+                        val shiftOpen = secondShiftOpen
+                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
                             formTitle = row.form.title,
-                            subtitle = "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
-                            icon = Icons.Outlined.CheckCircle,
-                            status = firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
-                            onClick = { onSubmission(row.form, submission) },
+                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
+                            icon = if (ongoing) Icons.Outlined.Info else Icons.Outlined.CheckCircle,
+                            status = if (lockedBeforeShift && ongoing) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
+                            enabled = true,
+                            onClick = {
+                                if (lockedBeforeShift) onSubmission(row.form, submission)
+                                else if (ongoing) onContinue(row.form, submission)
+                                else onSubmission(row.form, submission)
+                            },
                         )
                     }
                     row.draft != null -> {
                         val draft = row.draft
                         val createdAt = draft.createdAt.toLongOrNull()?.let { java.text.SimpleDateFormat("dd.MM HH:mm", Locale.forLanguageTag("tr-TR")).format(java.util.Date(it)) } ?: ""
+                        val source = draft.sourceSubmissionId?.let { id -> row.form.submissions.firstOrNull { it.id == id } }
+                        val ongoing = source?.let(row.form::isOpenEndSubmission) == true || (state.selectedShift == "2. Vardiya" && row.form.openCarrySubmission() != null)
+                        val carrying = ongoing && state.selectedShift == "2. Vardiya"
+                        val shiftOpen = secondShiftOpen
+                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
                             formTitle = row.form.title,
-                            subtitle = "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
+                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (ongoing) "${draft.shift ?: "Vardiya"} · mevcut cevaplardan devam edin" else "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
                             icon = Icons.Outlined.Info,
-                            status = "Taslak",
-                            onClick = { onForm(row.form, draft) },
+                            status = if (lockedBeforeShift) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else "Taslak",
+                            enabled = true,
+                            onClick = {
+                                if (lockedBeforeShift) {
+                                    val sourceSubmission = row.form.openCarrySubmission() ?: source
+                                    sourceSubmission?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
+                                }
+                                else onForm(row.form, draft)
+                            },
                         )
                     }
-                    else -> FormCard(form = row.form, onClick = { onForm(row.form, null) })
+                    else -> {
+                        val carrying = state.selectedShift == "2. Vardiya" && row.form.openCarrySubmission() != null
+                        val shiftOpen = secondShiftOpen
+                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
+                        FormCard(
+                            formTitle = row.form.title,
+                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (carrying) "1. vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" else "${row.form.fields.size} soru · yeni kayıt",
+                            icon = Icons.Outlined.Info,
+                            status = if (lockedBeforeShift) "Vardiya bekleniyor" else if (carrying) "İşlem devam ediyor" else "Açık",
+                            enabled = !lockedBeforeShift || carrying,
+                            onClick = {
+                                if (lockedBeforeShift) row.form.openCarrySubmission()?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
+                                else onForm(row.form, null)
+                            },
+                        )
+                    }
                 }
             }
         }
     }
-    androidx.compose.material3.FloatingActionButton(onClick = { showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = Gold, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
+    androidx.compose.material3.FloatingActionButton(onClick = { if (!(secondShiftSelected && !secondShiftOpen)) showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = Gold, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
     }
 }
 
@@ -714,6 +768,7 @@ private fun CompletedFormScreen(
     onBack: () -> Unit,
 ) {
     val visibleFields = form.fields.filter { it.isVisible(submission.answers, form.fields) }
+    val ongoing = form.isOpenEndSubmission(submission)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (wide) 26.dp else 12.dp, vertical = 6.dp),
@@ -725,7 +780,7 @@ private fun CompletedFormScreen(
                 Text(form.title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Surface(color = Color(0xFFF6EBD7), shape = RoundedCornerShape(30.dp)) {
-                Text("Tamamlandı", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (ongoing) "İşlem devam ediyor" else "Tamamlandı", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         HorizontalDivider(color = Line)
@@ -737,10 +792,10 @@ private fun CompletedFormScreen(
             item {
                 Surface(color = Color(0xFFFAF5EA), shape = RoundedCornerShape(14.dp)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Gold)
+                        Icon(if (ongoing) Icons.Outlined.Info else Icons.Outlined.CheckCircle, contentDescription = null, tint = Gold)
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Yanıtlar kaydedildi", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(if (ongoing) "Kayıt vardiya başlangıcını bekliyor" else "Yanıtlar kaydedildi", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(submission.submittedAt?.replace('T', ' ')?.take(16) ?: "${visibleFields.size} soru", color = Color.Gray, fontSize = 12.sp)
                         }
                     }
@@ -1182,17 +1237,62 @@ private fun CategoryCard(name: String, formCount: Int, open: Int, done: Int, onC
 
 private fun ChecklistForm.isAvailableForShift(shift: String?): Boolean {
     if (shift == null) return true
-    if (shift == "2. Vardiya") {
-        val endFields = fields.filter { it.type == "end" }
-        val previousSubmission = submissions.filter { it.shift == "1. Vardiya" }.maxByOrNull { it.submittedAt.orEmpty() }
-        if (endFields.isNotEmpty() && previousSubmission != null) {
-            return endFields.all { field ->
-                val value = previousSubmission.answers[field.id]
+    return (shifts.isEmpty() || shift in shifts) || (shift == "2. Vardiya" && hasCarryStarted())
+}
+
+private fun ChecklistForm.isCompletedForShift(shift: String?): Boolean {
+    if (completedCarrySubmission() != null) return true
+    val latest = submissions.filter { shift == null || it.shift == shift }.maxByOrNull { it.submittedAt.orEmpty() }
+    if (latest != null) return !isOpenEndSubmission(latest)
+    if (shift == "2. Vardiya" && openCarrySubmission() != null) return false
+    return if (shift == null) completed else shift in completedShifts
+}
+
+private fun ChecklistForm.completedCarrySubmission(): CompletedSubmission? {
+    val endFields = fields.filter { it.type == "end" }
+    if (endFields.isEmpty() || !hasCarryStarted()) return null
+    return submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
+        .maxByOrNull { it.submittedAt.orEmpty() }
+        ?.takeIf { submission ->
+            endFields.all { field ->
+                val value = submission.answers[field.id]
+                value != null && value.toString().isNotBlank()
+            }
+        }
+}
+
+private fun ChecklistForm.isOpenEndSubmission(submission: CompletedSubmission): Boolean {
+    val endFields = fields.filter { it.type == "end" }
+    return endFields.isNotEmpty() && endFields.any { field ->
+        val value = submission.answers[field.id]
+        value == null || value.toString().isBlank()
+    }
+}
+
+private fun ChecklistForm.openCarrySubmission(): CompletedSubmission? {
+    val endFields = fields.filter { it.type == "end" }
+    if (endFields.isEmpty() || !hasCarryStarted()) return null
+    return submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
+        .maxByOrNull { it.submittedAt.orEmpty() }
+        ?.takeIf { submission ->
+            endFields.all { field ->
+                val value = submission.answers[field.id]
                 value == null || value.toString().isBlank()
             }
         }
-    }
-    return shifts.isEmpty() || shift in shifts
+}
+
+private fun ChecklistForm.hasCarryStarted(): Boolean =
+    fields.any { it.type == "end" } && submissions.any { it.shift == "1. Vardiya" }
+
+private fun com.example.tablet_app.data.Branch.isShiftOpen(shift: String): Boolean {
+    val hours = shiftSchedule[shift] ?: return true
+    return runCatching {
+        val localTime = java.time.ZonedDateTime.now(java.time.ZoneId.of(timezone)).toLocalTime()
+        val start = java.time.LocalTime.parse(hours.start)
+        val end = java.time.LocalTime.parse(hours.end)
+        if (start < end) localTime >= start && localTime < end else localTime >= start || localTime < end
+    }.getOrDefault(true)
 }
 
 @Composable
@@ -1228,10 +1328,12 @@ private fun FormCard(
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     status: String?,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     ElevatedCard(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(15.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = Color.White),

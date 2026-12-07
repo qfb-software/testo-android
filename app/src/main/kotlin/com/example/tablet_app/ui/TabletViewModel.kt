@@ -165,10 +165,28 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun createDraft(form: ChecklistForm, allowRepeat: Boolean): FormDraft? {
+    fun createDraft(form: ChecklistForm, allowRepeat: Boolean, sourceSubmission: com.example.tablet_app.data.CompletedSubmission? = null): FormDraft? {
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return null
-        val draft = repository.createDraft(branch.id, form.id, snapshot.selectedShift, snapshot.date, allowRepeat)
+        // Continue an open carry-over from the latest saved answers, while
+        // keeping each shift's submission and draft as a separate record.
+        val continuationSource = sourceSubmission ?: if (snapshot.selectedShift == "2. Vardiya") {
+            val endFields = form.fields.filter { it.type == "end" }
+            val hasFirstShift = form.submissions.any { it.shift == "1. Vardiya" }
+            form.submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
+                .maxByOrNull { it.submittedAt.orEmpty() }
+                ?.takeIf { hasFirstShift && endFields.isNotEmpty() && endFields.all { field ->
+                    it.answers[field.id].let { value -> value == null || value.toString().isBlank() }
+                } }
+        } else null
+        val draft = repository.createDraft(branch.id, form.id, snapshot.selectedShift, snapshot.date, allowRepeat, continuationSource?.id)
+        continuationSource?.let {
+            val carriedAnswers = it.answers.toMutableMap().apply {
+                it.notes.forEach { (id, note) -> put("__note__$id", note) }
+                it.measurementMethods.forEach { (id, method) -> put("__measurement_method__$id", method) }
+            }
+            repository.saveDraft(branch.id, form.id, draft.id, carriedAnswers)
+        }
         mutableState.update { state -> state.copy(forms = state.forms.map { if (it.id == form.id) it.copy(drafts = it.drafts + draft) else it }) }
         return draft
     }
@@ -226,7 +244,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return false
         val missing = form.fields.firstOrNull { field ->
-            field.isVisible(snapshot.answers, form.fields) && ((field.required && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")) || (field.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${field.id}"] !in field.measurementMethods))
+            field.isVisible(snapshot.answers, form.fields) && ((field.required && field.type != "end" && (!snapshot.answers.containsKey(field.id) || snapshot.answers[field.id] == null || snapshot.answers[field.id] == "")) || (field.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${field.id}"] !in field.measurementMethods))
         }
         if (missing != null) {
             val prompt = if (missing.measurementMethods.isNotEmpty() && snapshot.answers["__measurement_method__${missing.id}"] !in missing.measurementMethods) "‘${missing.label}’ için ölçüm şeklini seçin." else "‘${missing.label}’ sorusunu yanıtlayın."

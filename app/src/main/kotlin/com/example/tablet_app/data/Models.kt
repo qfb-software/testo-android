@@ -3,7 +3,14 @@ package com.example.tablet_app.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Branch(val id: Long, val name: String, val timezone: String)
+data class Branch(
+    val id: Long,
+    val name: String,
+    val timezone: String,
+    val shiftSchedule: Map<String, ShiftHours> = emptyMap(),
+)
+
+data class ShiftHours(val start: String, val end: String)
 
 data class TrainingDocument(
     val id: Long,
@@ -57,6 +64,7 @@ data class FormDraft(
     val date: String,
     val allowRepeat: Boolean,
     val createdAt: String,
+    val sourceSubmissionId: Long? = null,
 )
 
 data class CompletedSubmission(
@@ -84,6 +92,15 @@ internal fun JSONObject.toBranch() = Branch(
     id = getLong("id"),
     name = getString("name"),
     timezone = optString("timezone", "Europe/Istanbul"),
+    shiftSchedule = optJSONObject("shift_schedule")?.let { schedule ->
+        schedule.keys().asSequence().mapNotNull { shift ->
+            schedule.optJSONObject(shift)?.let { hours ->
+                val start = hours.optString("start").takeIf(String::isNotBlank) ?: return@let null
+                val end = hours.optString("end").takeIf(String::isNotBlank) ?: return@let null
+                shift to ShiftHours(start, end)
+            }
+        }.toMap()
+    }.orEmpty(),
 )
 
 internal fun JSONObject.toSessionUser() = SessionUser(

@@ -26,7 +26,7 @@ class TestoRepository(context: Context) {
 
     fun saveBranchId(id: Long) = preferences.edit().putLong("branch-id", id).apply()
 
-    fun createDraft(branchId: Long, formId: Long, shift: String?, date: String, allowRepeat: Boolean): FormDraft {
+    fun createDraft(branchId: Long, formId: Long, shift: String?, date: String, allowRepeat: Boolean, sourceSubmissionId: Long? = null): FormDraft {
         val id = UUID.randomUUID().toString()
         val createdAt = System.currentTimeMillis().toString()
         val value = JSONObject()
@@ -34,8 +34,9 @@ class TestoRepository(context: Context) {
             .put("shift", shift ?: JSONObject.NULL).put("date", date)
             .put("allow_repeat", allowRepeat).put("created_at", createdAt)
             .put("answers", JSONObject())
+        if (sourceSubmissionId != null) value.put("source_submission_id", sourceSubmissionId)
         preferences.edit().putString(draftKey(branchId, formId, id), value.toString()).commit()
-        return FormDraft(id, shift, date, allowRepeat, createdAt)
+        return FormDraft(id, shift, date, allowRepeat, createdAt, sourceSubmissionId)
     }
 
     fun listDrafts(branchId: Long, formId: Long, date: String, shift: String?): List<FormDraft> {
@@ -50,6 +51,7 @@ class TestoRepository(context: Context) {
                     date = json.optString("date"),
                     allowRepeat = json.optBoolean("allow_repeat", true),
                     createdAt = json.optString("created_at", "0"),
+                    sourceSubmissionId = json.optLong("source_submission_id").takeIf { it > 0 },
                 )
             } }
             .filter { (it.date.isBlank() || it.date == date) && (it.shift == null || shift == null || it.shift == shift) }
