@@ -565,23 +565,29 @@ private fun CategoryScreen(
         form.category == category && form.isAvailableForShift(state.selectedShift)
     }.map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val visible = filtered.flatMap { form ->
-        val carryCompletion = form.completedCarrySubmission()
-        val completedCarryForShift = carryCompletion != null && state.selectedShift in listOf("1. Vardiya", "2. Vardiya")
-        val submissions = if (completedCarryForShift) {
-            listOf(carryCompletion.copy(shift = state.selectedShift))
+        val isCarryForm = form.fields.any { it.type == "end" }
+        val carryShiftSelected = state.selectedShift in listOf("1. Vardiya", "2. Vardiya")
+        val submissions = if (isCarryForm && carryShiftSelected) {
+            form.submissions.filter { it.shift in listOf("1. Vardiya", "2. Vardiya") }.map { it.copy(shift = state.selectedShift) }.distinctBy(CompletedSubmission::id)
         } else {
             form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
         }
             .filterNot { submission -> form.drafts.any { it.sourceSubmissionId == submission.id } }
-        val drafts = if (completedCarryForShift && state.selectedShift != null) emptyList() else
-            form.drafts.filter { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift }
+        val openCarryIds = form.openCarrySubmissions().mapTo(mutableSetOf(), CompletedSubmission::id)
+        val drafts = when {
+            isCarryForm && carryShiftSelected -> form.drafts.filter {
+                it.sourceSubmissionId in openCarryIds ||
+                    (it.sourceSubmissionId == null && (it.shift == null || it.shift == state.selectedShift))
+            }
+            else -> form.drafts.filter { state.selectedShift == null || it.shift == null || it.shift == state.selectedShift }
+        }
         buildList {
             drafts.forEach { draft -> add(CategoryFormRow(form, draft = draft, key = "draft-${draft.id}")) }
             // Submission IDs from the legacy `submissions_by_shift` fallback are
             // generated per form, so the same negative ID can appear on several
             // forms. Include the form ID to keep LazyColumn keys globally unique.
             submissions.forEach { submission -> add(CategoryFormRow(form, submission = submission, key = "submission-${form.id}-${submission.id}")) }
-            if (submissions.isEmpty() && drafts.isEmpty() && (!form.optional || (state.selectedShift == "2. Vardiya" && form.openCarrySubmission() != null))) add(CategoryFormRow(form, key = "form-${form.id}"))
+            if (submissions.isEmpty() && drafts.isEmpty() && (!form.optional || (carryShiftSelected && form.openCarrySubmissions().isNotEmpty()))) add(CategoryFormRow(form, key = "form-${form.id}"))
         }
     }
     val available = filtered
@@ -605,7 +611,7 @@ private fun CategoryScreen(
                 Eyebrow("KONTROL KATEGORİSİ")
                 Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text("${visible.count { it.submission != null && !it.form.isOpenEndSubmission(it.submission) }} tamamlandı · ${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) || (state.selectedShift == "2. Vardiya" && it.form.openCarrySubmission() != null) }} işlemde · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            Text("${visible.count { it.submission != null && !it.form.isOpenEndSubmission(it.submission) }} tamamlandı · ${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
         }
         HorizontalDivider(color = Line)
@@ -628,7 +634,6 @@ private fun CategoryScreen(
                         val submission = row.submission
                         val submittedAt = submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Gönderim saati yok"
                         val ongoing = row.form.isOpenEndSubmission(submission)
-                        val canContinueHere = ongoing && state.selectedShift == "2. Vardiya"
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
@@ -638,7 +643,7 @@ private fun CategoryScreen(
                             status = if (lockedBeforeShift && ongoing) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
                             enabled = true,
                             onClick = {
-                                if (lockedBeforeShift) onSubmission(row.form, submission)
+                                if (lockedBeforeShift && ongoing) onSubmission(row.form, submission)
                                 else if (ongoing) onContinue(row.form, submission)
                                 else onSubmission(row.form, submission)
                             },
@@ -648,7 +653,7 @@ private fun CategoryScreen(
                         val draft = row.draft
                         val createdAt = draft.createdAt.toLongOrNull()?.let { java.text.SimpleDateFormat("dd.MM HH:mm", Locale.forLanguageTag("tr-TR")).format(java.util.Date(it)) } ?: ""
                         val source = draft.sourceSubmissionId?.let { id -> row.form.submissions.firstOrNull { it.id == id } }
-                        val ongoing = source?.let(row.form::isOpenEndSubmission) == true || (state.selectedShift == "2. Vardiya" && row.form.openCarrySubmission() != null)
+                        val ongoing = source?.let(row.form::isOpenEndSubmission) == true
                         val carrying = ongoing && state.selectedShift == "2. Vardiya"
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
@@ -660,15 +665,14 @@ private fun CategoryScreen(
                             enabled = true,
                             onClick = {
                                 if (lockedBeforeShift) {
-                                    val sourceSubmission = row.form.openCarrySubmission() ?: source
-                                    sourceSubmission?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
+                                    source?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
                                 }
                                 else onForm(row.form, draft)
                             },
                         )
                     }
                     else -> {
-                        val carrying = state.selectedShift == "2. Vardiya" && row.form.openCarrySubmission() != null
+                        val carrying = state.selectedShift in listOf("1. Vardiya", "2. Vardiya") && row.form.openCarrySubmissions().isNotEmpty()
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
@@ -676,9 +680,10 @@ private fun CategoryScreen(
                             subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (carrying) "1. vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" else "${row.form.fields.size} soru · yeni kayıt",
                             icon = Icons.Outlined.Info,
                             status = if (lockedBeforeShift) "Vardiya bekleniyor" else if (carrying) "İşlem devam ediyor" else "Açık",
-                            enabled = !lockedBeforeShift || carrying,
+                            enabled = !lockedBeforeShift,
                             onClick = {
-                                if (lockedBeforeShift) row.form.openCarrySubmission()?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
+                                if (carrying) row.form.openCarrySubmissions().firstOrNull()?.let { onContinue(row.form, it) }
+                                else if (lockedBeforeShift) Unit
                                 else onForm(row.form, null)
                             },
                         )
@@ -1237,28 +1242,18 @@ private fun CategoryCard(name: String, formCount: Int, open: Int, done: Int, onC
 
 private fun ChecklistForm.isAvailableForShift(shift: String?): Boolean {
     if (shift == null) return true
-    return (shifts.isEmpty() || shift in shifts) || (shift == "2. Vardiya" && hasCarryStarted())
+    val carryHasEntries = fields.any { it.type == "end" } && submissions.any { it.shift in listOf("1. Vardiya", "2. Vardiya") }
+    return (shifts.isEmpty() || shift in shifts) || carryHasEntries
 }
 
 private fun ChecklistForm.isCompletedForShift(shift: String?): Boolean {
-    if (completedCarrySubmission() != null) return true
+    if (fields.any { it.type == "end" } && shift in listOf("1. Vardiya", "2. Vardiya")) {
+        val carryEntries = submissions.filter { it.shift in listOf("1. Vardiya", "2. Vardiya") }
+        if (carryEntries.isNotEmpty()) return carryEntries.none(::isOpenEndSubmission)
+    }
     val latest = submissions.filter { shift == null || it.shift == shift }.maxByOrNull { it.submittedAt.orEmpty() }
     if (latest != null) return !isOpenEndSubmission(latest)
-    if (shift == "2. Vardiya" && openCarrySubmission() != null) return false
     return if (shift == null) completed else shift in completedShifts
-}
-
-private fun ChecklistForm.completedCarrySubmission(): CompletedSubmission? {
-    val endFields = fields.filter { it.type == "end" }
-    if (endFields.isEmpty() || !hasCarryStarted()) return null
-    return submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
-        .maxByOrNull { it.submittedAt.orEmpty() }
-        ?.takeIf { submission ->
-            endFields.all { field ->
-                val value = submission.answers[field.id]
-                value != null && value.toString().isNotBlank()
-            }
-        }
 }
 
 private fun ChecklistForm.isOpenEndSubmission(submission: CompletedSubmission): Boolean {
@@ -1269,21 +1264,13 @@ private fun ChecklistForm.isOpenEndSubmission(submission: CompletedSubmission): 
     }
 }
 
-private fun ChecklistForm.openCarrySubmission(): CompletedSubmission? {
+private fun ChecklistForm.openCarrySubmissions(): List<CompletedSubmission> {
     val endFields = fields.filter { it.type == "end" }
-    if (endFields.isEmpty() || !hasCarryStarted()) return null
-    return submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
-        .maxByOrNull { it.submittedAt.orEmpty() }
-        ?.takeIf { submission ->
-            endFields.all { field ->
-                val value = submission.answers[field.id]
-                value == null || value.toString().isBlank()
-            }
-        }
+    if (endFields.isEmpty()) return emptyList()
+    return submissions.filter { submission ->
+        submission.shift in listOf("1. Vardiya", "2. Vardiya") && isOpenEndSubmission(submission)
+    }
 }
-
-private fun ChecklistForm.hasCarryStarted(): Boolean =
-    fields.any { it.type == "end" } && submissions.any { it.shift == "1. Vardiya" }
 
 private fun com.example.tablet_app.data.Branch.isShiftOpen(shift: String): Boolean {
     val hours = shiftSchedule[shift] ?: return true

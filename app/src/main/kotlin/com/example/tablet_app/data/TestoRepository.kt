@@ -54,7 +54,10 @@ class TestoRepository(context: Context) {
                     sourceSubmissionId = json.optLong("source_submission_id").takeIf { it > 0 },
                 )
             } }
-            .filter { (it.date.isBlank() || it.date == date) && (it.shift == null || shift == null || it.shift == shift) }
+            .filter {
+                val sameDayOrCarry = it.date.isBlank() || it.date == date || (it.sourceSubmissionId != null && it.date <= date)
+                sameDayOrCarry && (it.shift == null || shift == null || it.shift == shift)
+            }
             .sortedBy { it.createdAt }
             .toList()
     }
@@ -146,13 +149,13 @@ class TestoRepository(context: Context) {
         }
     }
 
-    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>, measurementMethods: Map<String, String>, allowRepeat: Boolean = false) {
+    suspend fun submit(token: String, branchId: Long, formId: Long, answers: Map<String, Any?>, shift: String?, notes: Map<String, String>, measurementMethods: Map<String, String>, allowRepeat: Boolean = false, carrySubmissionId: Long? = null) {
         val encodedAnswers = JSONObject()
         answers.forEach { (id, answer) -> if (answer != null) encodedAnswers.put(id, answer) }
         request(
             "/tablet/branches/$branchId/forms/$formId/submit",
             method = "POST",
-            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)).put("measurement_methods", JSONObject(measurementMethods)).put("repeat", allowRepeat),
+            body = JSONObject().put("answers", encodedAnswers).put("shift", shift).put("notes", JSONObject(notes)).put("measurement_methods", JSONObject(measurementMethods)).put("repeat", allowRepeat).apply { carrySubmissionId?.let { put("carry_submission_id", it) } },
             token = token,
         )
     }

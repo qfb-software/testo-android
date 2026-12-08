@@ -142,7 +142,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         val availableShifts = result.forms.flatMap(ChecklistForm::shifts).toSet()
         val selectedShift = mutableState.value.selectedShift?.takeIf(availableShifts::contains) ?: availableShifts.sorted().firstOrNull()
         val formsWithDrafts = result.forms.map { form ->
-            form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, selectedShift))
+            form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, null))
         }
         mutableState.update {
             it.copy(forms = formsWithDrafts, date = result.date, selectedShift = selectedShift)
@@ -168,17 +168,14 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     fun createDraft(form: ChecklistForm, allowRepeat: Boolean, sourceSubmission: com.example.tablet_app.data.CompletedSubmission? = null): FormDraft? {
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return null
-        // Continue an open carry-over from the latest saved answers, while
-        // keeping each shift's submission and draft as a separate record.
-        val continuationSource = sourceSubmission ?: if (snapshot.selectedShift == "2. Vardiya") {
-            val endFields = form.fields.filter { it.type == "end" }
-            val hasFirstShift = form.submissions.any { it.shift == "1. Vardiya" }
-            form.submissions.filter { it.shift == "1. Vardiya" || it.shift == "2. Vardiya" }
-                .maxByOrNull { it.submittedAt.orEmpty() }
-                ?.takeIf { hasFirstShift && endFields.isNotEmpty() && endFields.all { field ->
-                    it.answers[field.id].let { value -> value == null || value.toString().isBlank() }
-                } }
-        } else null
+        val existingCarryDraft = sourceSubmission?.let { source ->
+            repository.listDrafts(branch.id, form.id, snapshot.date, null)
+                .firstOrNull { it.sourceSubmissionId == source.id }
+        }
+        if (existingCarryDraft != null) return existingCarryDraft
+        // Only a tapped open submission is continued. This keeps multiple
+        // simultaneous thawing records independent instead of merging them.
+        val continuationSource = sourceSubmission
         val draft = repository.createDraft(branch.id, form.id, snapshot.selectedShift, snapshot.date, allowRepeat, continuationSource?.id)
         continuationSource?.let {
             val carriedAnswers = it.answers.toMutableMap().apply {
@@ -275,7 +272,8 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
             val measurementMethods = form.fields.filter { it.isVisible(snapshot.answers, form.fields) && it.measurementMethods.isNotEmpty() }.mapNotNull { field ->
                 (snapshot.answers["__measurement_method__${field.id}"] as? String)?.takeIf { it in field.measurementMethods }?.let { field.id to it }
             }.toMap()
-            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods, allowRepeat)
+            val sourceSubmissionId = form.drafts.firstOrNull { it.id == draftId }?.sourceSubmissionId
+            repository.submit(token, branch.id, form.id, normalized, snapshot.selectedShift, notes, measurementMethods, allowRepeat, sourceSubmissionId)
             repository.clearDraft(branch.id, form.id, draftId)
             mutableState.update { it.copy(answers = emptyMap(), notice = "Form başarıyla gönderildi.") }
             loadBranchForms(token, branch, branchRequestVersion)
