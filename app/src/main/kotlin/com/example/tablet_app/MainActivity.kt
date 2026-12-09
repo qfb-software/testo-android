@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -127,6 +128,9 @@ private data object HomeRoute : AppRoute
 
 @Serializable
 private data class CategoryRoute(val category: String) : AppRoute
+
+@Serializable
+private data object CompletedFormsRoute : AppRoute
 
 @Serializable
 private data class FormRoute(
@@ -283,6 +287,15 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                     onRefresh = viewModel::refreshBranchData,
                                     onShift = viewModel::selectShift,
                                     onCategory = { backStack.add(CategoryRoute(it)) },
+                                    onCompletedForms = { backStack.add(CompletedFormsRoute) },
+                                )
+                            }
+                            is CompletedFormsRoute -> NavEntry(key) {
+                                CompletedFormsScreen(
+                                    state = state,
+                                    wide = wide,
+                                    onBack = { backStack.removeLastOrNull() },
+                                    onSubmission = { form, submission -> backStack.add(FormRoute(form.id, submissionId = submission.id)) },
                                 )
                             }
                             is CategoryRoute -> NavEntry(key) {
@@ -505,6 +518,7 @@ private fun HomeScreen(
     onRefresh: () -> Unit,
     onShift: (String?) -> Unit,
     onCategory: (String) -> Unit,
+    onCompletedForms: () -> Unit,
 ) {
     val configuredShifts = state.forms.flatMap(ChecklistForm::shifts)
     val hasShiftCarryForms = state.forms.any { form -> form.fields.any { it.type == "end" } }
@@ -529,6 +543,24 @@ private fun HomeScreen(
                 TextButton(onClick = { if (shifts.isNotEmpty()) onShift(shifts[(index + 1) % shifts.size]) }) { Text("›", fontSize = 30.sp) }
             }
         }
+        item {
+            val completedCount = state.forms.sumOf { form -> form.submissions.count { !form.isOpenEndSubmission(it) } }
+            ElevatedCard(
+                onClick = onCompletedForms,
+                colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Color(0xFF2F7548))
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("Tamamlanan formlar", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text("Gönderilmiş cevapları görüntüleyin", color = Color.Gray, fontSize = 13.sp)
+                    }
+                    Text(completedCount.toString(), color = Color(0xFF2F7548), fontWeight = FontWeight.Bold)
+                    Text("  ›", color = Color.Gray, fontSize = 22.sp)
+                }
+            }
+        }
         if (visibleForms.isNotEmpty()) {
             items(categories.entries.toList(), key = { it.key }) { (category, forms) ->
                 val requiredForms = forms.filter { !it.optional || it.completed }
@@ -551,6 +583,49 @@ private fun HomeScreen(
 }
 
 @Composable
+private fun CompletedFormsScreen(
+    state: TabletState,
+    wide: Boolean,
+    onBack: () -> Unit,
+    onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
+) {
+    val completed = state.forms.flatMap { form ->
+        form.submissions.filterNot(form::isOpenEndSubmission).distinctBy(CompletedSubmission::id).map { form to it }
+    }.sortedByDescending { (_, submission) -> submission.submittedAt.orEmpty() }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Geri") }
+            Column(Modifier.weight(1f)) {
+                Text("TAMAMLANANLAR", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("Tamamlanan formlar", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(completed.size.toString(), color = Color(0xFF2F7548), fontWeight = FontWeight.Bold)
+        }
+        HorizontalDivider(color = Line)
+        if (completed.isEmpty()) {
+            EmptyState("Tamamlanan form yok", "Gönderilen formlar burada cevaplarıyla birlikte listelenir.", Icons.Outlined.CheckCircle)
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = if (wide) 34.dp else 18.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                itemsIndexed(completed, key = { _, item -> "completed-${item.first.id}-${item.second.id}" }) { index, (form, submission) ->
+                    FormCard(
+                        formTitle = "${index + 1}. ${form.title}",
+                        subtitle = "${form.category} · ${submission.shift ?: "Vardiya belirtilmedi"} · ${submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Saat bilgisi yok"}",
+                        icon = Icons.Outlined.CheckCircle,
+                        status = firstAnswerSummary(form, submission) ?: "Tamamlandı",
+                        enabled = true,
+                        onClick = { onSubmission(form, submission) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CategoryScreen(
     state: TabletState,
     category: String,
@@ -567,11 +642,13 @@ private fun CategoryScreen(
     val visible = filtered.flatMap { form ->
         val isCarryForm = form.fields.any { it.type == "end" }
         val carryShiftSelected = state.selectedShift in listOf("1. Vardiya", "2. Vardiya")
-        val submissions = if (isCarryForm && carryShiftSelected) {
+        val allSubmissions = if (isCarryForm && carryShiftSelected) {
             form.submissions.filter { it.shift in listOf("1. Vardiya", "2. Vardiya") }.map { it.copy(shift = state.selectedShift) }.distinctBy(CompletedSubmission::id)
         } else {
             form.submissions.filter { state.selectedShift == null || it.shift == state.selectedShift }
         }
+        val submissions = allSubmissions
+            .filter { submission -> form.isOpenEndSubmission(submission) }
             .filterNot { submission -> form.drafts.any { it.sourceSubmissionId == submission.id } }
         val openCarryIds = form.openCarrySubmissions().mapTo(mutableSetOf(), CompletedSubmission::id)
         val drafts = when {
@@ -587,7 +664,7 @@ private fun CategoryScreen(
             // generated per form, so the same negative ID can appear on several
             // forms. Include the form ID to keep LazyColumn keys globally unique.
             submissions.forEach { submission -> add(CategoryFormRow(form, submission = submission, key = "submission-${form.id}-${submission.id}")) }
-            if (submissions.isEmpty() && drafts.isEmpty() && (!form.optional || (carryShiftSelected && form.openCarrySubmissions().isNotEmpty()))) add(CategoryFormRow(form, key = "form-${form.id}"))
+            if (allSubmissions.isEmpty() && drafts.isEmpty() && (!form.optional || (carryShiftSelected && form.openCarrySubmissions().isNotEmpty()))) add(CategoryFormRow(form, key = "form-${form.id}"))
         }
     }
     val available = filtered
@@ -611,7 +688,7 @@ private fun CategoryScreen(
                 Eyebrow("KONTROL KATEGORİSİ")
                 Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text("${visible.count { it.submission != null && !it.form.isOpenEndSubmission(it.submission) }} tamamlandı · ${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            Text("${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak · tamamlananlar ayrı", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
         }
         HorizontalDivider(color = Line)
@@ -629,6 +706,7 @@ private fun CategoryScreen(
                 item { EmptyState("Bu kategoride form yok", "Vardiya filtresini kontrol edip listeyi yenileyin.", Icons.Outlined.Info, action = "Yenile", onAction = onRefresh) }
             }
             items(visible, key = CategoryFormRow::key) { row ->
+                val rowNumber = visible.indexOf(row) + 1
                 when {
                     row.submission != null -> {
                         val submission = row.submission
@@ -637,7 +715,7 @@ private fun CategoryScreen(
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
-                            formTitle = row.form.title,
+                            formTitle = "$rowNumber. ${row.form.title}",
                             subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
                             icon = if (ongoing) Icons.Outlined.Info else Icons.Outlined.CheckCircle,
                             status = if (lockedBeforeShift && ongoing) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
@@ -658,7 +736,7 @@ private fun CategoryScreen(
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
-                            formTitle = row.form.title,
+                            formTitle = "$rowNumber. ${row.form.title}",
                             subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (ongoing) "${draft.shift ?: "Vardiya"} · mevcut cevaplardan devam edin" else "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
                             icon = Icons.Outlined.Info,
                             status = if (lockedBeforeShift) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else "Taslak",
@@ -676,7 +754,7 @@ private fun CategoryScreen(
                         val shiftOpen = secondShiftOpen
                         val lockedBeforeShift = secondShiftSelected && !shiftOpen
                         FormCard(
-                            formTitle = row.form.title,
+                            formTitle = "$rowNumber. ${row.form.title}",
                             subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (carrying) "1. vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" else "${row.form.fields.size} soru · yeni kayıt",
                             icon = Icons.Outlined.Info,
                             status = if (lockedBeforeShift) "Vardiya bekleniyor" else if (carrying) "İşlem devam ediyor" else "Açık",

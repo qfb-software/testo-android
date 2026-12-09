@@ -113,8 +113,9 @@ internal fun JSONObject.toSessionUser() = SessionUser(
 internal fun JSONObject.toChecklistForm(): ChecklistForm {
     val metadata = optJSONObject("metadata") ?: JSONObject()
     val folder = nullableString("folder")?.takeUnless { it == "null" } ?: "Genel"
-    val category = metadata.nullableString("tablet_group")
+    val category = nullableString("category")
         ?: metadata.nullableString("category")
+        ?: metadata.nullableString("tablet_group")
         ?: folder
     val fields = (optJSONArray("fields") ?: JSONArray()).objects().map { field ->
         FormField(
