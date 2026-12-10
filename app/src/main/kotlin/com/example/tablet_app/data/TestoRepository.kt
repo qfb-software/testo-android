@@ -1,7 +1,7 @@
 package com.example.tablet_app.data
 
 import android.content.Context
-import com.example.tablet_app.BuildConfig
+import com.qfoodbeverage.qtesto.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -109,7 +109,7 @@ class TestoRepository(context: Context) {
         val body = JSONObject()
             .put("email", email)
             .put("password", password)
-            .put("device_name", "Testo Android tablet")
+            .put("device_name", "QSafeCheck Android tablet")
         val result = request("/mobile/login", method = "POST", body = body)
         val token = result.getString("token")
         val user = result.getJSONObject("user").toSessionUser()

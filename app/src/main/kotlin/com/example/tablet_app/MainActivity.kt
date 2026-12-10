@@ -1,5 +1,6 @@
 package com.example.tablet_app
 
+import com.qfoodbeverage.qtesto.R
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Intent
@@ -471,7 +472,7 @@ private fun LoginScreen(
             ) {
                 Image(
                     painter = painterResource(R.drawable.qtesto_logo),
-                    contentDescription = "QTesto Temizlik logosu",
+                    contentDescription = "QSafeCheck logosu",
                     modifier = Modifier.size(176.dp),
                 )
                 Spacer(Modifier.height(4.dp))
@@ -668,13 +669,13 @@ private fun CategoryScreen(
         }
     }
     val available = filtered
-    val secondShiftSelected = state.selectedShift == "2. Vardiya"
-    val secondShiftOpen = state.branch?.isShiftOpen("2. Vardiya") ?: true
+    val selectedShiftOpen = state.selectedShift?.let { state.branch?.isShiftOpen(it) } ?: true
+    val selectedShiftClosedMessage = "${state.selectedShift ?: "Bu vardiya"} saatleri dışında. Kendi saatleri başladığında form girişi açılır."
     var showOptional by rememberSaveable(category) { mutableStateOf(false) }
     if (showOptional) {
         OptionalFormsDialog(
             category = category,
-            forms = if (secondShiftSelected && !secondShiftOpen) emptyList() else available,
+            forms = if (selectedShiftOpen) available else emptyList(),
             selectedShift = state.selectedShift,
             onDismiss = { showOptional = false },
             onSelect = { form -> showOptional = false; onForm(form, null) },
@@ -688,7 +689,7 @@ private fun CategoryScreen(
                 Eyebrow("KONTROL KATEGORİSİ")
                 Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text("${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak · tamamlananlar ayrı", color = Gold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            Text(if (selectedShiftOpen) "${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak · tamamlananlar ayrı" else selectedShiftClosedMessage, color = if (selectedShiftOpen) Gold else Color(0xFF9A6335), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
         }
         HorizontalDivider(color = Line)
@@ -712,11 +713,10 @@ private fun CategoryScreen(
                         val submission = row.submission
                         val submittedAt = submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Gönderim saati yok"
                         val ongoing = row.form.isOpenEndSubmission(submission)
-                        val shiftOpen = secondShiftOpen
-                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
+                        val lockedBeforeShift = !selectedShiftOpen
                         FormCard(
                             formTitle = "$rowNumber. ${row.form.title}",
-                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
+                            subtitle = if (lockedBeforeShift && ongoing) selectedShiftClosedMessage else "${submission.shift ?: "Vardiya belirtilmedi"} · $submittedAt · ${submission.user ?: "Kullanıcı bilgisi yok"}",
                             icon = if (ongoing) Icons.Outlined.Info else Icons.Outlined.CheckCircle,
                             status = if (lockedBeforeShift && ongoing) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else firstAnswerSummary(row.form, submission) ?: "Tamamlandı",
                             enabled = true,
@@ -732,18 +732,16 @@ private fun CategoryScreen(
                         val createdAt = draft.createdAt.toLongOrNull()?.let { java.text.SimpleDateFormat("dd.MM HH:mm", Locale.forLanguageTag("tr-TR")).format(java.util.Date(it)) } ?: ""
                         val source = draft.sourceSubmissionId?.let { id -> row.form.submissions.firstOrNull { it.id == id } }
                         val ongoing = source?.let(row.form::isOpenEndSubmission) == true
-                        val carrying = ongoing && state.selectedShift == "2. Vardiya"
-                        val shiftOpen = secondShiftOpen
-                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
+                        val lockedBeforeShift = !selectedShiftOpen
                         FormCard(
                             formTitle = "$rowNumber. ${row.form.title}",
-                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (ongoing) "${draft.shift ?: "Vardiya"} · mevcut cevaplardan devam edin" else "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
+                            subtitle = if (lockedBeforeShift) selectedShiftClosedMessage else if (ongoing) "${draft.shift ?: "Vardiya"} · mevcut cevaplardan devam edin" else "${draft.shift ?: "Vardiya seçilmedi"} · Taslak${if (createdAt.isNotBlank()) " · $createdAt" else ""}",
                             icon = Icons.Outlined.Info,
-                            status = if (lockedBeforeShift) "Görüntüleme" else if (ongoing) "İşlem devam ediyor" else "Taslak",
-                            enabled = true,
+                            status = if (lockedBeforeShift) "Vardiya bekleniyor" else if (ongoing) "İşlem devam ediyor" else "Taslak",
+                            enabled = !lockedBeforeShift || ongoing,
                             onClick = {
                                 if (lockedBeforeShift) {
-                                    source?.let { onSubmission(row.form, it.copy(shift = "2. Vardiya")) }
+                                    source?.let { onSubmission(row.form, it.copy(shift = state.selectedShift ?: it.shift)) }
                                 }
                                 else onForm(row.form, draft)
                             },
@@ -751,16 +749,16 @@ private fun CategoryScreen(
                     }
                     else -> {
                         val carrying = state.selectedShift in listOf("1. Vardiya", "2. Vardiya") && row.form.openCarrySubmissions().isNotEmpty()
-                        val shiftOpen = secondShiftOpen
-                        val lockedBeforeShift = secondShiftSelected && !shiftOpen
+                        val lockedBeforeShift = !selectedShiftOpen
                         FormCard(
                             formTitle = "$rowNumber. ${row.form.title}",
-                            subtitle = if (lockedBeforeShift) "2. vardiya başlamadan önce görüntüleme" else if (carrying) "1. vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" else "${row.form.fields.size} soru · yeni kayıt",
+                            subtitle = if (lockedBeforeShift) selectedShiftClosedMessage else if (carrying) "Önceki vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" else "${row.form.fields.size} soru · yeni kayıt",
                             icon = Icons.Outlined.Info,
                             status = if (lockedBeforeShift) "Vardiya bekleniyor" else if (carrying) "İşlem devam ediyor" else "Açık",
                             enabled = !lockedBeforeShift,
                             onClick = {
-                                if (carrying) row.form.openCarrySubmissions().firstOrNull()?.let { onContinue(row.form, it) }
+                                if (lockedBeforeShift) row.form.openCarrySubmissions().firstOrNull()?.let { onSubmission(row.form, it) }
+                                else if (carrying) row.form.openCarrySubmissions().firstOrNull()?.let { onContinue(row.form, it) }
                                 else if (lockedBeforeShift) Unit
                                 else onForm(row.form, null)
                             },
@@ -770,7 +768,7 @@ private fun CategoryScreen(
             }
         }
     }
-    androidx.compose.material3.FloatingActionButton(onClick = { if (!(secondShiftSelected && !secondShiftOpen)) showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = Gold, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
+    androidx.compose.material3.FloatingActionButton(onClick = { if (selectedShiftOpen) showOptional = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp), containerColor = if (selectedShiftOpen) Gold else Color.Gray, contentColor = Color.White) { Text("+", fontSize = 32.sp) }
     }
 }
 

@@ -139,7 +139,9 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun loadBranchForms(token: String, branch: Branch, requestVersion: Long = branchRequestVersion) {
         val result = repository.forms(token, branch.id)
         if (requestVersion != branchRequestVersion || mutableState.value.branch?.id != branch.id) return
-        val availableShifts = result.forms.flatMap(ChecklistForm::shifts).toSet()
+        val hasCarryForms = result.forms.any { form -> form.fields.any { it.type == "end" } }
+        val availableShifts = (result.forms.flatMap(ChecklistForm::shifts) +
+            if (hasCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).toSet()
         val selectedShift = mutableState.value.selectedShift?.takeIf(availableShifts::contains) ?: availableShifts.sorted().firstOrNull()
         val formsWithDrafts = result.forms.map { form ->
             form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, null))

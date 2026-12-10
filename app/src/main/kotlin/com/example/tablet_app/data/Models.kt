@@ -159,10 +159,13 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
         counts.keys().asSequence().associateWith { shift -> counts.optInt(shift, 0) }
     }.orEmpty()
     val submissionArray = optJSONArray("submissions")
-    val submissionHistory = (submissionArray ?: JSONArray()).objects().map { entry ->
+    val submissionHistory = (submissionArray ?: JSONArray()).objects().mapIndexed { index, entry ->
         val answers = entry.optJSONObject("answers") ?: JSONObject()
         CompletedSubmission(
-            id = entry.optLong("id"),
+            // Some older API responses omit submission IDs. Giving those rows
+            // the same default ID (0) made repeat submissions collapse in the
+            // Android lists, especially when a carry-over form had several rows.
+            id = entry.optLong("id").takeIf { it != 0L } ?: -(index + 1L),
             shift = entry.nullableString("shift"),
             user = entry.nullableString("user"),
             answers = answers.toAnyMap().filterKeys { it != "__measurement_methods" },

@@ -9,11 +9,11 @@ val apiBaseUrl = providers.gradleProperty("testoApiBaseUrl")
     .get()
 
 android {
-    namespace = "com.example.tablet_app"
+    namespace = "com.qfoodbeverage.qtesto"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.tablet_app"
+        applicationId = "com.qfoodbeverage.qtesto"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
