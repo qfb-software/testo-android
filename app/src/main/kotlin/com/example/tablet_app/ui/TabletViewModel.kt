@@ -156,7 +156,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     fun selectShift(shift: String?) = mutableState.update { it.copy(selectedShift = shift) }
 
     fun selectLanguage(english: Boolean) = mutableState.update {
-        it.copy(isEnglish = english && it.branch?.isInternational == true)
+        it.copy(isEnglish = english)
     }
 
     fun loadDocuments() {

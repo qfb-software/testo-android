@@ -46,7 +46,9 @@ data class ChecklistForm(
     val title: String,
     val englishTitle: String? = null,
     val folder: String,
+    val englishFolder: String? = null,
     val category: String,
+    val englishCategory: String? = null,
     val shifts: List<String>,
     val optional: Boolean,
     val fields: List<FormField>,
@@ -59,11 +61,14 @@ data class ChecklistForm(
     val drafts: List<FormDraft> = emptyList(),
 ) {
     val hasDraft: Boolean get() = drafts.isNotEmpty()
-    fun localized(english: Boolean): ChecklistForm = if (english && englishTitle != null) {
-        copy(title = englishTitle, fields = englishFields)
-    } else {
-        this
-    }
+    fun localized(english: Boolean): ChecklistForm = if (english) {
+        copy(
+            title = englishTitle?.takeIf(String::isNotBlank) ?: title,
+            folder = englishFolder?.takeIf(String::isNotBlank) ?: folder,
+            category = englishCategory?.takeIf(String::isNotBlank) ?: category,
+            fields = englishFields,
+        )
+    } else this
 }
 
 data class FormDraft(
@@ -126,6 +131,8 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
         ?: metadata.nullableString("category")
         ?: metadata.nullableString("tablet_group")
         ?: folder
+    val englishFolder = nullableString("folder_translation")
+    val englishCategory = nullableString("category_translation")
     val fields = (optJSONArray("fields") ?: JSONArray()).objects().map { field ->
         FormField(
             id = field.getString("id"),
@@ -205,7 +212,9 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
         title = optString("title"),
         englishTitle = english?.optString("title")?.takeIf(String::isNotBlank),
         folder = folder,
+        englishFolder = englishFolder,
         category = category,
+        englishCategory = englishCategory,
         optional = metadata.optString("form_mode") == "optional",
         shifts = (metadata.optJSONArray("shifts") ?: JSONArray())
             .let { list -> List(list.length()) { index -> list.getString(index) } },

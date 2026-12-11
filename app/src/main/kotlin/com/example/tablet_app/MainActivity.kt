@@ -65,12 +65,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,6 +83,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -88,9 +93,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -116,6 +121,84 @@ import java.util.Locale
 private val Ink = Color(0xFF26211B)
 private val Gold = Color(0xFF8A5B17)
 private val GoldLight = Color(0xFFD4A34A)
+private val LocalTabletEnglish = staticCompositionLocalOf { false }
+private val englishUiText = mapOf(
+    "Formlar" to "Forms", "Eğitim" to "Training", "Çıkış" to "Log out",
+    "Ekran bulunamadı" to "Screen not found", "Günlük kontrol,\ntam zamanında." to "Daily checks,\nright on time.",
+    "Şube operasyonlarına devam etmek için giriş yapın." to "Sign in to continue branch operations.",
+    "Şube seçin" to "Select a branch", "E-posta" to "Email", "Şifre" to "Password", "Giriş yap" to "Sign in",
+    "Tamamlanan formlar" to "Completed forms", "Gönderilmiş cevapları görüntüleyin" to "View submitted answers",
+    "TAMAMLANANLAR" to "COMPLETED", "Bir form seçerek sorularını yanıtlayın." to "Choose a form to answer its questions.",
+    "Form ekle" to "Add form", "Kapat" to "Close", "Gönderiliyor…" to "Submitting…",
+    "Formlara dön" to "Back to forms", "Taslağı kaydet" to "Save draft", "Ürün seçin" to "Select a product",
+    "Ürün adı" to "Product name", "Ürün adını yazın" to "Enter the product name", "Ürün listesinden seç" to "Choose from product list",
+    "Listede kayıtlı ürün bulunmuyor." to "No products are in the list.", "＋ Listede olmayan ürünü elle gir" to "＋ Enter an unlisted product",
+    "Ölçüm şeklini seçin" to "Select a measurement method", "Açıklama (isteğe bağlı)" to "Notes (optional)",
+    "Bu soruyla ilgili notunuzu yazın" to "Add a note about this question", "Ölçüm değerini girin" to "Enter the measurement",
+    "Yanıtınızı yazın" to "Enter your answer", "Cevabınız" to "Your answer", "Cevabınız *" to "Your answer *",
+    "İsteğe bağlı" to "Optional", "Zorunlu soru" to "Required question", "Kritik değer" to "Critical value",
+    "Uyarı: değer belirlenen sınırın dışında." to "Warning: value is outside the configured range.",
+    "Form bulunamadı" to "Form not found", "Taslak bulunamadı" to "Draft not found", "Gönderim bulunamadı" to "Submission not found",
+    "Görüntüleme" to "View only", "İşlem devam ediyor" to "In progress", "Tamamlandı" to "Completed",
+    "Yanıt yok" to "No answer", "Yanıtlar kaydedildi" to "Answers saved", "Kayıt vardiya başlangıcını bekliyor" to "Waiting for the shift to start",
+    "Bu gönderimde cevap bulunmuyor" to "This submission has no answers", "Gönderim saati yok" to "No submission time",
+    "Tüm vardiyalar" to "All shifts", "Tüm vardiyaları göster" to "Show all shifts",
+    "EĞİTİM VE STANDARTLAR" to "TRAINING AND STANDARDS", "Eğitim kütüphanesi" to "Training library",
+    "Şubeniz için yayınlanan el kitapları ve görsel yönergeler." to "Manuals and visual guides published for your branch.",
+    "Henüz yayınlanmış bir kaynak yok." to "No published resources yet.",
+    "Yayınlanan PDF, Word ve görsel yönergeler burada görünür." to "Published PDF, Word, and image guides appear here.",
+    "KONTROL KATEGORİSİ" to "CHECKLIST CATEGORY", "KATEGORİDEKİ FORMLAR" to "FORMS IN THIS CATEGORY",
+    "1. Vardiya" to "Shift 1", "2. Vardiya" to "Shift 2", "Vardiya belirtilmedi" to "Shift not specified",
+    "Taslak" to "Draft", "Serbest" to "Optional", "Zorunlu" to "Required",
+    "Bu vardiyaya atanmış form bulunmuyor." to "No forms are assigned to this shift.",
+    "Diğer vardiyaları görmek için vardiya filtresini değiştirin." to "Change the shift filter to view other shifts.",
+    "Yönetim panelinden bu şubeye form atayın." to "Assign forms to this branch from the admin panel.",
+    "Gönderilen formlar burada cevaplarıyla birlikte listelenir." to "Submitted forms and answers are listed here.",
+    "Form listesinden yeni bir taslak başlatın." to "Start a new draft from the form list.",
+    "Önceki vardiyadaki cevaplardan devam edin · bitiş saati bekleniyor" to "Continue from the previous shift · waiting for end time",
+    "Bitiş tarih ve saatini seçin" to "Select an end date and time", "Tarih seçin" to "Select a date",
+    "Tarih ve saat seçin" to "Select date and time",
+    "Şube planı yenilenmiş olabilir. Geri dönüp listeyi yenileyin." to "The branch plan may have changed. Go back and refresh the list.",
+    "Form Tasarımcısı > Şube planı bölümünden şubeye form atayın. Taslak formlar onaylanmadan tablette görünmez." to "Assign forms in Form Designer > Branch Plan. Draft forms appear on the tablet after approval.",
+)
+
+private fun localizedUiText(text: String, english: Boolean): String {
+    if (!english) return text
+    englishUiText[text]?.let { return it }
+    if (text.matches(Regex("\\d+ açık"))) return text.removeSuffix(" açık") + " open"
+    if (text.startsWith("Ölçüm şekli: ")) return "Measurement method: " + text.removePrefix("Ölçüm şekli: ")
+    if (text.startsWith("Açıklama: ")) return "Notes: " + text.removePrefix("Açıklama: ")
+    if (text.startsWith("Önlem: ")) return "Action: " + text.removePrefix("Önlem: ")
+    if (text.contains(" soru") && (text.contains("taslak") || text.contains("yeni kayıt"))) {
+        return text.replace("Serbest", "Optional").replace("Zorunlu", "Required")
+            .replace(" soru", " questions").replace("taslak", "draft").replace("yeni kayıt", "new entry")
+            .replace("tamamlanan", "completed").replace("yeni draft oluştur", "create a new draft")
+    }
+    if (text.contains(" saatleri dışında. Kendi saatleri başladığında form girişi açılır.")) {
+        return text.replace(" saatleri dışında. Kendi saatleri başladığında form girişi açılır.", " is outside its hours. Form entry opens when its hours begin.")
+    }
+    return text
+}
+
+@Composable
+private fun Text(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+) {
+    val displayed = localizedUiText(text, LocalTabletEnglish.current)
+    MaterialText(text = displayed, modifier = modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+        textAlign = textAlign, lineHeight = lineHeight, letterSpacing = letterSpacing, maxLines = maxLines,
+        overflow = overflow, style = style)
+}
 private val Paper = Color(0xFFF7F4EE)
 private val Line = Color(0xFFE3DCCF)
 private val Mist = Color(0xFFF0EADF)
@@ -186,12 +269,16 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
         return
     }
     if (state.token == null) {
-        LoginScreen(
-            busy = state.busy,
-            error = state.error,
-            onLogin = viewModel::login,
-            onClearError = viewModel::clearMessages,
-        )
+        CompositionLocalProvider(LocalTabletEnglish provides state.isEnglish) {
+            LoginScreen(
+                busy = state.busy,
+                error = state.error,
+                isEnglish = state.isEnglish,
+                onLanguage = viewModel::selectLanguage,
+                onLogin = viewModel::login,
+                onClearError = viewModel::clearMessages,
+            )
+        }
         return
     }
 
@@ -201,6 +288,7 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     var activeTab by rememberSaveable { mutableStateOf("forms") }
     BackHandler(enabled = backStack.size > 1) { backStack.removeLastOrNull() }
 
+    CompositionLocalProvider(LocalTabletEnglish provides state.isEnglish) {
     Scaffold(
         contentWindowInsets = WindowInsets.navigationBars,
         topBar = {
@@ -405,6 +493,7 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -449,15 +538,13 @@ private fun AppTopBar(
             }
         },
         actions = {
-            if (branch?.isInternational == true) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF1F3EF)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listOf("TR" to false, "EN" to true).forEach { (label, english) ->
-                        TextButton(onClick = { onLanguage(english) }) {
-                            Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
-                        }
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF1F3EF)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf("TR" to false, "EN" to true).forEach { (label, english) ->
+                    TextButton(onClick = { onLanguage(english) }) {
+                        Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -474,6 +561,8 @@ private fun AppTopBar(
 private fun LoginScreen(
     busy: Boolean,
     error: String?,
+    isEnglish: Boolean,
+    onLanguage: (Boolean) -> Unit,
     onLogin: (String, String) -> Unit,
     onClearError: () -> Unit,
 ) {
@@ -487,6 +576,13 @@ private fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    listOf("TR" to false, "EN" to true).forEach { (label, english) ->
+                        TextButton(onClick = { onLanguage(english) }) {
+                            Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 Image(
                     painter = painterResource(R.drawable.qtesto_logo),
                     contentDescription = "QSafeCheck logosu",
