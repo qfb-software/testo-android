@@ -143,6 +143,12 @@ private val englishUiText = mapOf(
     "İsteğe bağlı" to "Optional", "Zorunlu soru" to "Required question", "Kritik değer" to "Critical value",
     "Uyarı: değer belirlenen sınırın dışında." to "Warning: value is outside the configured range.",
     "Form bulunamadı" to "Form not found", "Taslak bulunamadı" to "Draft not found", "Gönderim bulunamadı" to "Submission not found",
+    "Form bulunmuyor" to "No forms available", "Formu tamamla" to "Complete form", "Vardiya bekleniyor" to "Waiting for shift",
+    "Formları yenile" to "Refresh forms", "Şubeyi ve formları yenile" to "Refresh branch and forms", "Kategorilere dön" to "Back to categories",
+    "Liste yenilenmiş olabilir. Yenileyip tekrar deneyin." to "The list may have changed. Refresh and try again.",
+    "Tüm vardiyalardaki formları görmek için vardiya filtresini temizleyin." to "Clear the shift filter to see forms from all shifts.",
+    "Zorunlu veya serbest formları yeni bir kayıt olarak başlatın." to "Start required or optional forms as a new entry.",
+    "Gönderim kaydı korunuyor; formun cevap alanları boş kaydedilmiş." to "The submission is kept; the form answers were saved as empty.",
     "Görüntüleme" to "View only", "İşlem devam ediyor" to "In progress", "Tamamlandı" to "Completed",
     "Yanıt yok" to "No answer", "Yanıtlar kaydedildi" to "Answers saved", "Kayıt vardiya başlangıcını bekliyor" to "Waiting for the shift to start",
     "Bu gönderimde cevap bulunmuyor" to "This submission has no answers", "Gönderim saati yok" to "No submission time",
@@ -168,11 +174,18 @@ private val englishUiText = mapOf(
 
 private fun localizedUiText(text: String, english: Boolean): String {
     if (!english) return text
+    when (text.trim().lowercase(Locale.forLanguageTag("tr-TR"))) {
+        "evet" -> return "Yes"
+        "hayır" -> return "No"
+    }
     englishUiText[text]?.let { return it }
     if (text.matches(Regex("\\d+ açık"))) return text.removeSuffix(" açık") + " open"
     if (text.startsWith("Ölçüm şekli: ")) return "Measurement method: " + text.removePrefix("Ölçüm şekli: ")
     if (text.startsWith("Açıklama: ")) return "Notes: " + text.removePrefix("Açıklama: ")
     if (text.startsWith("Önlem: ")) return "Action: " + text.removePrefix("Önlem: ")
+    if (text.startsWith("Belge açılamadı: ")) return "Could not open document: " + text.removePrefix("Belge açılamadı: ")
+    if (text.endsWith(" için henüz form atanmamış.")) return "No forms have been assigned to " + text.removeSuffix(" için henüz form atanmamış.") + "."
+    if (text.startsWith("Eksik soruya git (")) return "Go to missing question (" + text.removePrefix("Eksik soruya git (")
     if (text.contains(" soru") && (text.contains("taslak") || text.contains("yeni kayıt"))) {
         return text.replace("Serbest", "Optional").replace("Zorunlu", "Required")
             .replace(" soru", " questions").replace("taslak", "draft").replace("yeni kayıt", "new entry")
@@ -675,7 +688,12 @@ private fun HomeScreen(
                 TextButton(onClick = { if (shifts.isNotEmpty()) onShift(shifts[(index - 1 + shifts.size).coerceAtLeast(0) % shifts.size]) }) { Text("‹", fontSize = 30.sp) }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(state.selectedShift ?: "Tüm vardiyalar", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text(state.date, color = Color.Gray, fontSize = 14.sp)
+                    val shiftHours = state.selectedShift?.let { state.branch?.shiftSchedule?.get(it) }
+                    Text(
+                        if (shiftHours == null) state.date else "${state.date} · ${shiftHours.start}–${shiftHours.end}",
+                        color = Color.Gray,
+                        fontSize = 14.sp,
+                    )
                 }
                 TextButton(onClick = { if (shifts.isNotEmpty()) onShift(shifts[(index + 1) % shifts.size]) }) { Text("›", fontSize = 30.sp) }
             }
@@ -1044,13 +1062,15 @@ private fun CompletedFormScreen(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(field.label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+                            val answerText = when (answer) {
+                                true -> "Evet"
+                                false -> "Hayır"
+                                null, "" -> "Yanıt yok"
+                                is String -> field.sourceOptions.indexOf(answer).takeIf { it >= 0 }?.let { field.options.getOrNull(it) } ?: answer
+                                else -> answer.toString()
+                            }
                             Text(
-                                when (answer) {
-                                    true -> "Evet"
-                                    false -> "Hayır"
-                                    null, "" -> "Yanıt yok"
-                                    else -> answer.toString() + (field.unit?.let { " $it" } ?: "")
-                                },
+                                answerText + if (answer != null && answer != "" && answer !is Boolean) field.unit?.let { " $it" }.orEmpty() else "",
                                 color = if (answer == null || answer == "") Color.Gray else Ink,
                                 fontSize = 15.sp,
                                 lineHeight = 21.sp,
@@ -1213,7 +1233,7 @@ private fun QuestionCard(
                         AnswerChoice("Hayır", value == false, Modifier.weight(1f)) { onAnswer(false) }
                     }
                     "select" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        field.options.forEach { option -> AnswerChoice(option, value == option, Modifier.fillMaxWidth()) { onAnswer(option) } }
+                        field.options.forEachIndexed { index, option -> AnswerChoice(option, value == field.sourceOptions.getOrNull(index), Modifier.fillMaxWidth()) { onAnswer(field.sourceOptions.getOrNull(index) ?: option) } }
                     }
                     "product" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Ürün seçin", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)

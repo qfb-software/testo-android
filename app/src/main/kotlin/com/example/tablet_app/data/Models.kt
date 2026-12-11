@@ -28,6 +28,7 @@ data class FormField(
     val helpText: String? = null,
     val unit: String? = null,
     val options: List<String> = emptyList(),
+    val sourceOptions: List<String> = options,
     val warningMin: Double? = null,
     val warningMax: Double? = null,
     val alarmMin: Double? = null,
@@ -169,6 +170,11 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
             correctiveAction = translation?.nullableString("corrective_action")?.takeIf(String::isNotBlank) ?: field.correctiveAction,
             measurementMethods = (translation?.optJSONArray("measurement_methods") ?: JSONArray()).let { list ->
                 if (list.length() == 0) field.measurementMethods else List(list.length()) { index -> list.getString(index) }
+            },
+            options = (translation?.optJSONArray("options") ?: JSONArray()).let { list ->
+                if (list.length() == 0) field.options else field.options.mapIndexed { index, option ->
+                    list.optString(index).takeIf(String::isNotBlank) ?: option
+                }
             },
         )
     }
