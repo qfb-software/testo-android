@@ -7,6 +7,7 @@ data class Branch(
     val id: Long,
     val name: String,
     val timezone: String,
+    val isInternational: Boolean = false,
     val shiftSchedule: Map<String, ShiftHours> = emptyMap(),
 )
 
@@ -43,11 +44,13 @@ data class FormRule(val name: String, val operator: String, val value: Any?, val
 data class ChecklistForm(
     val id: Long,
     val title: String,
+    val englishTitle: String? = null,
     val folder: String,
     val category: String,
     val shifts: List<String>,
     val optional: Boolean,
     val fields: List<FormField>,
+    val englishFields: List<FormField> = emptyList(),
     val completed: Boolean,
     val completedShifts: List<String> = emptyList(),
     val submissionsByShift: Map<String, CompletedSubmission> = emptyMap(),
@@ -56,6 +59,11 @@ data class ChecklistForm(
     val drafts: List<FormDraft> = emptyList(),
 ) {
     val hasDraft: Boolean get() = drafts.isNotEmpty()
+    fun localized(english: Boolean): ChecklistForm = if (english && englishTitle != null) {
+        copy(title = englishTitle, fields = englishFields)
+    } else {
+        this
+    }
 }
 
 data class FormDraft(
@@ -92,6 +100,7 @@ internal fun JSONObject.toBranch() = Branch(
     id = getLong("id"),
     name = getString("name"),
     timezone = optString("timezone", "Europe/Istanbul"),
+    isInternational = optString("branch_type") == "international",
     shiftSchedule = optJSONObject("shift_schedule")?.let { schedule ->
         schedule.keys().asSequence().mapNotNull { shift ->
             schedule.optJSONObject(shift)?.let { hours ->
@@ -143,6 +152,19 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
                 .let { list -> List(list.length()) { index -> list.getString(index) } },
         )
     }
+    val english = optJSONObject("translations")?.optJSONObject("EN")
+    val englishFieldRows = (english?.optJSONArray("fields") ?: JSONArray()).objects()
+    val englishFields = fields.map { field ->
+        val translation = englishFieldRows.firstOrNull { it.optString("id") == field.id }
+        field.copy(
+            label = translation?.optString("label")?.takeIf(String::isNotBlank) ?: field.label,
+            helpText = translation?.nullableString("help_text")?.takeIf(String::isNotBlank) ?: field.helpText,
+            correctiveAction = translation?.nullableString("corrective_action")?.takeIf(String::isNotBlank) ?: field.correctiveAction,
+            measurementMethods = (translation?.optJSONArray("measurement_methods") ?: JSONArray()).let { list ->
+                if (list.length() == 0) field.measurementMethods else List(list.length()) { index -> list.getString(index) }
+            },
+        )
+    }
     val submissionsByShift = optJSONObject("submissions_by_shift")?.let { submissions ->
         submissions.keys().asSequence().associateWith { shift ->
             val submission = submissions.optJSONObject(shift) ?: JSONObject()
@@ -181,12 +203,14 @@ internal fun JSONObject.toChecklistForm(): ChecklistForm {
     return ChecklistForm(
         id = getLong("id"),
         title = optString("title"),
+        englishTitle = english?.optString("title")?.takeIf(String::isNotBlank),
         folder = folder,
         category = category,
         optional = metadata.optString("form_mode") == "optional",
         shifts = (metadata.optJSONArray("shifts") ?: JSONArray())
             .let { list -> List(list.length()) { index -> list.getString(index) } },
         fields = fields,
+        englishFields = englishFields,
         completed = optBoolean("completed", false),
         completedShifts = (optJSONArray("completed_shifts") ?: JSONArray()).let { list -> List(list.length()) { index -> list.getString(index) } },
         submissionsByShift = submissionsByShift,

@@ -28,6 +28,7 @@ data class TabletState(
     val user: SessionUser? = null,
     val branches: List<Branch> = emptyList(),
     val branch: Branch? = null,
+    val isEnglish: Boolean = false,
     val forms: List<ChecklistForm> = emptyList(),
     val date: String = "",
     val selectedShift: String? = null,
@@ -117,6 +118,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         mutableState.update {
             it.copy(
                 branch = branch,
+                isEnglish = false,
                 forms = emptyList(),
                 answers = emptyMap(),
                 selectedShift = null,
@@ -152,6 +154,10 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectShift(shift: String?) = mutableState.update { it.copy(selectedShift = shift) }
+
+    fun selectLanguage(english: Boolean) = mutableState.update {
+        it.copy(isEnglish = english && it.branch?.isInternational == true)
+    }
 
     fun loadDocuments() {
         viewModelScope.launch {

@@ -81,6 +81,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -207,6 +208,8 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                 branch = state.branch,
                 branches = state.branches,
                 userName = state.user?.name.orEmpty(),
+                isEnglish = state.isEnglish,
+                onLanguage = viewModel::selectLanguage,
                 onBranch = { branch ->
                     activeTab = "forms"
                     backStack.clear()
@@ -326,7 +329,7 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                             }
                             is FormRoute -> NavEntry(key) {
                                 val route = key
-                                val form = state.forms.firstOrNull { it.id == route.formId }
+                                val form = state.forms.firstOrNull { it.id == route.formId }?.localized(state.isEnglish)
                                 val submission = route.submissionId?.let { id -> form?.submissions?.firstOrNull { it.id == id } }
                                 if (form == null) {
                                     EmptyState(
@@ -410,6 +413,8 @@ private fun AppTopBar(
     branch: Branch?,
     branches: List<Branch>,
     userName: String,
+    isEnglish: Boolean,
+    onLanguage: (Boolean) -> Unit,
     onBranch: (Branch) -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit,
@@ -444,6 +449,18 @@ private fun AppTopBar(
             }
         },
         actions = {
+            if (branch?.isInternational == true) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF1F3EF)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf("TR" to false, "EN" to true).forEach { (label, english) ->
+                        TextButton(onClick = { onLanguage(english) }) {
+                            Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Şubeyi ve formları yenile", tint = Gold)
             }
@@ -524,7 +541,7 @@ private fun HomeScreen(
     val configuredShifts = state.forms.flatMap(ChecklistForm::shifts)
     val hasShiftCarryForms = state.forms.any { form -> form.fields.any { it.type == "end" } }
     val shifts = (configuredShifts + if (hasShiftCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).distinct().sorted()
-    val visibleForms = state.forms.filter { form -> form.isAvailableForShift(state.selectedShift) }
+    val visibleForms = state.forms.map { it.localized(state.isEnglish) }.filter { form -> form.isAvailableForShift(state.selectedShift) }
         .map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val categories = visibleForms.groupBy(ChecklistForm::category).toSortedMap()
     val completed = visibleForms.count(ChecklistForm::completed)
@@ -590,7 +607,7 @@ private fun CompletedFormsScreen(
     onBack: () -> Unit,
     onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
-    val completed = state.forms.flatMap { form ->
+    val completed = state.forms.map { it.localized(state.isEnglish) }.flatMap { form ->
         form.submissions.filterNot(form::isOpenEndSubmission).distinctBy(CompletedSubmission::id).map { form to it }
     }.sortedByDescending { (_, submission) -> submission.submittedAt.orEmpty() }
     Column(Modifier.fillMaxSize()) {
@@ -637,7 +654,7 @@ private fun CategoryScreen(
     onContinue: (ChecklistForm, CompletedSubmission) -> Unit,
     onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
-    val filtered = state.forms.filter { form ->
+    val filtered = state.forms.map { it.localized(state.isEnglish) }.filter { form ->
         form.category == category && form.isAvailableForShift(state.selectedShift)
     }.map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val visible = filtered.flatMap { form ->
@@ -671,6 +688,11 @@ private fun CategoryScreen(
     val available = filtered
     val selectedShiftOpen = state.selectedShift?.let { state.branch?.isShiftOpen(it) } ?: true
     val selectedShiftClosedMessage = "${state.selectedShift ?: "Bu vardiya"} saatleri dışında. Kendi saatleri başladığında form girişi açılır."
+    val categoryStatusMessage = if (selectedShiftOpen) {
+        "${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak · tamamlananlar ayrı"
+    } else {
+        selectedShiftClosedMessage
+    }
     var showOptional by rememberSaveable(category) { mutableStateOf(false) }
     if (showOptional) {
         OptionalFormsDialog(
@@ -683,14 +705,22 @@ private fun CategoryScreen(
     }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = if (wide) 30.dp else 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kategorilere dön") }
-            Column(Modifier.weight(1f)) {
-                Eyebrow("KONTROL KATEGORİSİ")
-                Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+        Column(Modifier.fillMaxWidth().padding(horizontal = if (wide) 30.dp else 14.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kategorilere dön") }
+                Column(Modifier.weight(1f)) {
+                    Eyebrow("KONTROL KATEGORİSİ")
+                    Text(category, color = Ink, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                }
+                IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
             }
-            Text(if (selectedShiftOpen) "${visible.count { it.submission != null && it.form.isOpenEndSubmission(it.submission) }} işlemde · ${visible.count { it.draft != null }} taslak · tamamlananlar ayrı" else selectedShiftClosedMessage, color = if (selectedShiftOpen) Gold else Color(0xFF9A6335), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-            IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "Formları yenile", tint = Gold) }
+            Text(
+                text = categoryStatusMessage,
+                modifier = Modifier.fillMaxWidth().padding(start = 48.dp, top = 4.dp, end = 4.dp),
+                color = if (selectedShiftOpen) Gold else Color(0xFF9A6335),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+            )
         }
         HorizontalDivider(color = Line)
         LazyColumn(

@@ -7,7 +7,7 @@
         android:label="QSafeCheck"
         android:theme="@style/NormalTheme">
         <activity
-            android:name=".MainActivity"
+            android:name="com.example.tablet_app.MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:screenOrientation="unspecified"
