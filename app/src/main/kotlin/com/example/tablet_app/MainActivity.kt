@@ -292,21 +292,27 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     Scaffold(
         contentWindowInsets = WindowInsets.navigationBars,
         topBar = {
-            AppTopBar(
-                branch = state.branch,
-                branches = state.branches,
-                userName = state.user?.name.orEmpty(),
-                isEnglish = state.isEnglish,
-                onLanguage = viewModel::selectLanguage,
-                onBranch = { branch ->
-                    activeTab = "forms"
-                    backStack.clear()
-                    backStack.add(HomeRoute)
-                    viewModel.changeBranch(branch)
-                },
-                onRefresh = viewModel::refreshBranchData,
-                onLogout = viewModel::logout,
-            )
+            Column {
+                AppTopBar(
+                    branch = state.branch,
+                    branches = state.branches,
+                    userName = state.user?.name.orEmpty(),
+                    onBranch = { branch ->
+                        activeTab = "forms"
+                        backStack.clear()
+                        backStack.add(HomeRoute)
+                        viewModel.changeBranch(branch)
+                    },
+                    onRefresh = viewModel::refreshBranchData,
+                    onLogout = viewModel::logout,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color.White).padding(end = 16.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    LanguageSelector(isEnglish = state.isEnglish, onLanguage = viewModel::selectLanguage)
+                }
+            }
         },
         bottomBar = {
             if (!wide) {
@@ -502,8 +508,6 @@ private fun AppTopBar(
     branch: Branch?,
     branches: List<Branch>,
     userName: String,
-    isEnglish: Boolean,
-    onLanguage: (Boolean) -> Unit,
     onBranch: (Branch) -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit,
@@ -538,16 +542,6 @@ private fun AppTopBar(
             }
         },
         actions = {
-            Row(
-                modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF1F3EF)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf("TR" to false, "EN" to true).forEach { (label, english) ->
-                    TextButton(onClick = { onLanguage(english) }) {
-                        Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Şubeyi ve formları yenile", tint = Gold)
             }
@@ -555,6 +549,22 @@ private fun AppTopBar(
             TextButton(onClick = onLogout) { Text("Çıkış", color = Ink) }
         },
     )
+}
+
+@Composable
+private fun LanguageSelector(isEnglish: Boolean, onLanguage: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFFF1F3EF)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("TR" to false, "EN" to true).forEach { (label, english) ->
+            TextButton(onClick = { onLanguage(english) }) {
+                Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
 }
 
 @Composable
