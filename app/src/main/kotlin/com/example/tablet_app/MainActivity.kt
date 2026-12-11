@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -35,6 +36,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -89,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -273,8 +277,6 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
             LoginScreen(
                 busy = state.busy,
                 error = state.error,
-                isEnglish = state.isEnglish,
-                onLanguage = viewModel::selectLanguage,
                 onLogin = viewModel::login,
                 onClearError = viewModel::clearMessages,
             )
@@ -292,27 +294,21 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     Scaffold(
         contentWindowInsets = WindowInsets.navigationBars,
         topBar = {
-            Column {
-                AppTopBar(
-                    branch = state.branch,
-                    branches = state.branches,
-                    userName = state.user?.name.orEmpty(),
-                    onBranch = { branch ->
-                        activeTab = "forms"
-                        backStack.clear()
-                        backStack.add(HomeRoute)
-                        viewModel.changeBranch(branch)
-                    },
-                    onRefresh = viewModel::refreshBranchData,
-                    onLogout = viewModel::logout,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().background(Color.White).padding(end = 16.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    LanguageSelector(isEnglish = state.isEnglish, onLanguage = viewModel::selectLanguage)
-                }
-            }
+            AppTopBar(
+                branch = state.branch,
+                branches = state.branches,
+                userName = state.user?.name.orEmpty(),
+                isEnglish = state.isEnglish,
+                onLanguage = viewModel::selectLanguage,
+                onBranch = { branch ->
+                    activeTab = "forms"
+                    backStack.clear()
+                    backStack.add(HomeRoute)
+                    viewModel.changeBranch(branch)
+                },
+                onRefresh = viewModel::refreshBranchData,
+                onLogout = viewModel::logout,
+            )
         },
         bottomBar = {
             if (!wide) {
@@ -508,6 +504,8 @@ private fun AppTopBar(
     branch: Branch?,
     branches: List<Branch>,
     userName: String,
+    isEnglish: Boolean,
+    onLanguage: (Boolean) -> Unit,
     onBranch: (Branch) -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit,
@@ -539,6 +537,10 @@ private fun AppTopBar(
                         }
                     }
                 }
+                if (branch?.isInternational == true) {
+                    Spacer(Modifier.width(8.dp))
+                    LanguageSelector(isEnglish = isEnglish, onLanguage = onLanguage)
+                }
             }
         },
         actions = {
@@ -555,13 +557,33 @@ private fun AppTopBar(
 private fun LanguageSelector(isEnglish: Boolean, onLanguage: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFFF1F3EF)),
+            .selectableGroup()
+            .clip(RoundedCornerShape(50))
+            .background(Mist)
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         listOf("TR" to false, "EN" to true).forEach { (label, english) ->
-            TextButton(onClick = { onLanguage(english) }) {
-                Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+                    .selectable(
+                        selected = isEnglish == english,
+                        role = Role.RadioButton,
+                        onClick = { onLanguage(english) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isEnglish == english) Gold else Color.Transparent)
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    color = if (isEnglish == english) Color.White else Ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -571,8 +593,6 @@ private fun LanguageSelector(isEnglish: Boolean, onLanguage: (Boolean) -> Unit) 
 private fun LoginScreen(
     busy: Boolean,
     error: String?,
-    isEnglish: Boolean,
-    onLanguage: (Boolean) -> Unit,
     onLogin: (String, String) -> Unit,
     onClearError: () -> Unit,
 ) {
@@ -586,13 +606,6 @@ private fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    listOf("TR" to false, "EN" to true).forEach { (label, english) ->
-                        TextButton(onClick = { onLanguage(english) }) {
-                            Text(label, color = if (isEnglish == english) Gold else Ink, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
                 Image(
                     painter = painterResource(R.drawable.qtesto_logo),
                     contentDescription = "QSafeCheck logosu",
