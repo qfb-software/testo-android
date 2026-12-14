@@ -134,6 +134,87 @@ class TestoRepository(context: Context) {
         )
     }
 
+    suspend fun completedForms(token: String, branchId: Long, date: String, currentForms: List<ChecklistForm>): FormList {
+        val result = request("/reports?date=$date&branch_id=$branchId", token = token)
+        val branch = result.optJSONArray("branches")?.objects()?.firstOrNull { it.optLong("branch_id") == branchId }
+            ?: return FormList(date, emptyList())
+        val currentById = currentForms.associateBy(ChecklistForm::id)
+        val forms = branch.optJSONArray("forms")?.objects().orEmpty().mapNotNull { reportForm ->
+            val formId = reportForm.optLong("id")
+            val history = reportForm.optJSONObject("submission_history_by_shift") ?: JSONObject()
+            val submissions = history.keys().asSequence().flatMap { shift ->
+                val entries = history.optJSONArray(shift) ?: JSONArray()
+                entries.objects().asSequence().map { entry ->
+                    val answers = entry.optJSONObject("answers") ?: JSONObject()
+                    CompletedSubmission(
+                        id = entry.optLong("id"),
+                        shift = shift,
+                        user = entry.nullableString("user"),
+                        answers = answers.toAnyMap().filterKeys { it != "__measurement_methods" },
+                        notes = entry.optJSONObject("notes")?.let { notes ->
+                            notes.keys().asSequence().associateWith(notes::optString)
+                        }.orEmpty(),
+                        measurementMethods = answers.optJSONObject("__measurement_methods")?.let { methods ->
+                            methods.keys().asSequence().associateWith(methods::optString)
+                        }.orEmpty(),
+                        submittedAt = entry.nullableString("submitted_at"),
+                    )
+                }
+            }.sortedBy { it.submittedAt.orEmpty() }.toList()
+            if (submissions.isEmpty()) return@mapNotNull null
+
+            val base = currentById[formId]
+            val fields = base?.fields ?: history.keys().asSequence()
+                .mapNotNull { history.optJSONArray(it)?.objects()?.firstOrNull()?.optJSONArray("answer_rows") }
+                .firstOrNull()?.objects().orEmpty().map { row ->
+                    FormField(
+                        id = row.optString("id"),
+                        label = row.optString("label", row.optString("id")),
+                        type = "text",
+                        required = false,
+                        unit = row.nullableString("unit"),
+                    )
+                }
+            val shifts = reportForm.optJSONArray("shifts")?.let { values ->
+                List(values.length()) { index -> values.optString(index) }
+            }.orEmpty()
+            val latestByShift = submissions.groupBy { it.shift ?: "Belirtilmemiş" }
+                .mapValues { (_, entries) -> entries.last() }
+            val countsByShift = submissions.groupBy { it.shift ?: "Belirtilmemiş" }.mapValues { it.value.size }
+            val isOptional = reportForm.optString("form_mode") == "optional"
+
+            if (base != null) {
+                base.copy(
+                    title = reportForm.optString("title", base.title),
+                    optional = isOptional,
+                    shifts = shifts,
+                    completed = true,
+                    completedShifts = submissions.mapNotNull(CompletedSubmission::shift).distinct(),
+                    submissionsByShift = latestByShift,
+                    submissionCountByShift = countsByShift,
+                    submissions = submissions,
+                    drafts = emptyList(),
+                )
+            } else {
+                ChecklistForm(
+                    id = formId,
+                    title = reportForm.optString("title", "Form"),
+                    folder = "Genel",
+                    category = "Genel",
+                    shifts = shifts,
+                    optional = isOptional,
+                    fields = fields,
+                    completed = true,
+                    completedShifts = submissions.mapNotNull(CompletedSubmission::shift).distinct(),
+                    submissionsByShift = latestByShift,
+                    submissionCountByShift = countsByShift,
+                    submissions = submissions,
+                )
+            }
+        }
+        return FormList(date, forms)
+    }
+
     suspend fun documents(token: String): List<TrainingDocument> = withContext(Dispatchers.IO) {
         val response = requestBlockingArray("/documents", token)
         response.objects().map { item ->

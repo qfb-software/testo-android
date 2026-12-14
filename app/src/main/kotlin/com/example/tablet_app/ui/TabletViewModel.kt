@@ -34,6 +34,9 @@ data class TabletState(
     val isEnglish: Boolean = false,
     val forms: List<ChecklistForm> = emptyList(),
     val date: String = "",
+    val completedForms: List<ChecklistForm> = emptyList(),
+    val completedDate: String = "",
+    val completedLoading: Boolean = false,
     val selectedShift: String? = null,
     val documents: List<TrainingDocument> = emptyList(),
     val answers: Map<String, Any?> = emptyMap(),
@@ -99,6 +102,28 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { refreshBranchData(showLoader = true) }
     }
 
+    fun loadCompletedForms(date: String) {
+        val snapshot = mutableState.value
+        val token = snapshot.token ?: return
+        val branch = snapshot.branch ?: return
+        if (snapshot.completedLoading && snapshot.completedDate == date) return
+        mutableState.update { it.copy(completedForms = emptyList(), completedDate = date, completedLoading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = repository.completedForms(token, branch.id, date, snapshot.forms)
+                if (mutableState.value.branch?.id != branch.id || mutableState.value.token != token || mutableState.value.completedDate != date) return@launch
+                mutableState.update { state ->
+                    state.copy(completedForms = result.forms, completedDate = result.date, completedLoading = false)
+                }
+            } catch (error: Exception) {
+                if (mutableState.value.branch?.id == branch.id && mutableState.value.completedDate == date) {
+                    handleError(error)
+                    mutableState.update { it.copy(completedLoading = false) }
+                }
+            }
+        }
+    }
+
     fun refreshIfShiftBoundaryChanged() {
         val snapshot = mutableState.value
         if (snapshot.loading || snapshot.busy || boundaryRefreshInFlight) return
@@ -144,6 +169,9 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
                 branch = branch,
                 isEnglish = false,
                 forms = emptyList(),
+                completedForms = emptyList(),
+                completedDate = "",
+                completedLoading = false,
                 answers = emptyMap(),
                 selectedShift = null,
                 loading = true,

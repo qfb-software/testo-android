@@ -137,6 +137,7 @@ private val englishUiText = mapOf(
     "Şube operasyonlarına devam etmek için giriş yapın." to "Sign in to continue branch operations.",
     "Şube seçin" to "Select a branch", "E-posta" to "Email", "Şifre" to "Password", "Giriş yap" to "Sign in",
     "Tamamlanan formlar" to "Completed forms", "Gönderilmiş cevapları görüntüleyin" to "View submitted answers",
+    "Tarih filtresi" to "Date filter", "Tarih seç" to "Select date",
     "TAMAMLANANLAR" to "COMPLETED", "Bir form seçerek sorularını yanıtlayın." to "Choose a form to answer its questions.",
     "Form ekle" to "Add form", "Kapat" to "Close", "Gönderiliyor…" to "Submitting…",
     "Formlara dön" to "Back to forms", "Taslağı kaydet" to "Save draft", "Ürün seçin" to "Select a product",
@@ -238,6 +239,9 @@ private data class CategoryRoute(val category: String) : AppRoute
 
 @Serializable
 private data object CompletedFormsRoute : AppRoute
+
+@Serializable
+private data class CompletedSubmissionRoute(val formId: Long, val submissionId: Long, val date: String) : AppRoute
 
 @Serializable
 private data class FormRoute(
@@ -411,7 +415,10 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                     onRefresh = viewModel::refreshBranchData,
                                     onShift = viewModel::selectShift,
                                     onCategory = { backStack.add(CategoryRoute(it)) },
-                                    onCompletedForms = { backStack.add(CompletedFormsRoute) },
+                                    onCompletedForms = {
+                                        backStack.add(CompletedFormsRoute)
+                                        viewModel.loadCompletedForms(state.date)
+                                    },
                                 )
                             }
                             is CompletedFormsRoute -> NavEntry(key) {
@@ -419,8 +426,26 @@ private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
                                     state = state,
                                     wide = wide,
                                     onBack = { backStack.removeLastOrNull() },
-                                    onSubmission = { form, submission -> backStack.add(FormRoute(form.id, submissionId = submission.id)) },
+                                    onDate = viewModel::loadCompletedForms,
+                                    onSubmission = { form, submission ->
+                                        backStack.add(CompletedSubmissionRoute(form.id, submission.id, state.completedDate))
+                                    },
                                 )
+                            }
+                            is CompletedSubmissionRoute -> NavEntry(key) {
+                                val form = state.completedForms.firstOrNull { it.id == key.formId }?.localized(state.isEnglish)
+                                val submission = form?.submissions?.firstOrNull { it.id == key.submissionId }
+                                if (form != null && submission != null) {
+                                    CompletedFormScreen(
+                                        form = form,
+                                        submission = submission,
+                                        date = key.date,
+                                        wide = wide,
+                                        onBack = { backStack.removeLastOrNull() },
+                                    )
+                                } else {
+                                    EmptyState("Gönderim bulunamadı", "Liste yenilenmiş olabilir. Tarihi yeniden seçip tekrar deneyin.", Icons.Outlined.Info)
+                                }
                             }
                             is CategoryRoute -> NavEntry(key) {
                                 val route = key
@@ -757,11 +782,24 @@ private fun CompletedFormsScreen(
     state: TabletState,
     wide: Boolean,
     onBack: () -> Unit,
+    onDate: (String) -> Unit,
     onSubmission: (ChecklistForm, CompletedSubmission) -> Unit,
 ) {
-    val completed = state.forms.map { it.localized(state.isEnglish) }.flatMap { form ->
+    val context = LocalContext.current
+    val completed = state.completedForms.map { it.localized(state.isEnglish) }.flatMap { form ->
         form.submissions.filterNot(form::isOpenEndSubmission).distinctBy(CompletedSubmission::id).map { form to it }
     }.sortedByDescending { (_, submission) -> submission.submittedAt.orEmpty() }
+    val completedByCategory = completed.groupBy { it.first.category.ifBlank { "Genel" } }.toSortedMap()
+    val branchTimeZone = java.util.TimeZone.getTimeZone(state.branch?.timezone ?: "Europe/Istanbul")
+    val selectedCalendar = remember(state.completedDate, state.branch?.timezone) {
+        Calendar.getInstance(branchTimeZone).apply {
+            state.completedDate.split('-').mapNotNull(String::toIntOrNull).takeIf { it.size == 3 }?.let { parts ->
+                set(parts[0], parts[1] - 1, parts[2], 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        }
+    }
+    val latestCalendar = Calendar.getInstance(branchTimeZone)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Geri") }
@@ -771,8 +809,38 @@ private fun CompletedFormsScreen(
             }
             Text(completed.size.toString(), color = Color(0xFF2F7548), fontWeight = FontWeight.Bold)
         }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text("Tarih filtresi", color = Color.Gray, fontSize = 12.sp)
+                Text(state.completedDate, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = {
+                    DatePickerDialog(
+                        context,
+                        { _, year, month, day -> onDate("%04d-%02d-%02d".format(Locale.ROOT, year, month + 1, day)) },
+                        selectedCalendar.get(Calendar.YEAR),
+                        selectedCalendar.get(Calendar.MONTH),
+                        selectedCalendar.get(Calendar.DAY_OF_MONTH),
+                    ).apply {
+                        datePicker.maxDate = latestCalendar.timeInMillis
+                    }.show()
+                },
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Tarih seç")
+            }
+        }
         HorizontalDivider(color = Line)
-        if (completed.isEmpty()) {
+        if (state.completedLoading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Gold)
+            }
+        } else if (completed.isEmpty()) {
             EmptyState("Tamamlanan form yok", "Gönderilen formlar burada cevaplarıyla birlikte listelenir.", Icons.Outlined.CheckCircle)
         } else {
             LazyColumn(
@@ -780,15 +848,26 @@ private fun CompletedFormsScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(completed, key = { _, item -> "completed-${item.first.id}-${item.second.id}" }) { index, (form, submission) ->
-                    FormCard(
-                        formTitle = "${index + 1}. ${form.title}",
-                        subtitle = "${form.category} · ${submission.shift ?: "Vardiya belirtilmedi"} · ${submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Saat bilgisi yok"}",
-                        icon = Icons.Outlined.CheckCircle,
-                        status = firstAnswerSummary(form, submission) ?: "Tamamlandı",
-                        enabled = true,
-                        onClick = { onSubmission(form, submission) },
-                    )
+                completedByCategory.forEach { (category, entries) ->
+                    item(key = "completed-category-${state.completedDate}-$category") {
+                        Text(
+                            category,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                            color = Gold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    itemsIndexed(entries, key = { _, item -> "completed-${state.completedDate}-${item.first.id}-${item.second.id}" }) { index, (form, submission) ->
+                        FormCard(
+                            formTitle = "${index + 1}. ${form.title}",
+                            subtitle = "${submission.shift ?: "Vardiya belirtilmedi"} · ${submission.submittedAt?.replace('T', ' ')?.take(16) ?: "Saat bilgisi yok"}",
+                            icon = Icons.Outlined.CheckCircle,
+                            status = firstAnswerSummary(form, submission) ?: "Tamamlandı",
+                            enabled = true,
+                            onClick = { onSubmission(form, submission) },
+                        )
+                    }
                 }
             }
         }
