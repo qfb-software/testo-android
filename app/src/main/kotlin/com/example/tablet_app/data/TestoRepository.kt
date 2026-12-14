@@ -39,7 +39,7 @@ class TestoRepository(context: Context) {
         return FormDraft(id, shift, date, allowRepeat, createdAt, sourceSubmissionId)
     }
 
-    fun listDrafts(branchId: Long, formId: Long, date: String, shift: String?): List<FormDraft> {
+    fun listDrafts(branchId: Long, formId: Long, date: String, shift: String?, branch: Branch? = null): List<FormDraft> {
         migrateLegacyDraft(branchId, formId)
         val prefix = "draft.$branchId.$formId."
         return preferences.all.entries.asSequence()
@@ -54,10 +54,7 @@ class TestoRepository(context: Context) {
                     sourceSubmissionId = json.optLong("source_submission_id").takeIf { it > 0 },
                 )
             } }
-            .filter {
-                val sameDayOrCarry = it.date.isBlank() || it.date == date || (it.sourceSubmissionId != null && it.date <= date)
-                sameDayOrCarry && (it.shift == null || shift == null || it.shift == shift)
-            }
+            .filter { it.isVisibleFor(date, branch) && (it.shift == null || shift == null || it.shift == shift) }
             .sortedBy { it.createdAt }
             .toList()
     }

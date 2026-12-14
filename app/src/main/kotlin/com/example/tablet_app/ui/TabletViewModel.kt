@@ -8,6 +8,9 @@ import com.example.tablet_app.data.ChecklistForm
 import com.example.tablet_app.data.FormField
 import com.example.tablet_app.data.FormDraft
 import com.example.tablet_app.data.isVisible
+import com.example.tablet_app.data.availableShifts
+import com.example.tablet_app.data.defaultShift
+import com.example.tablet_app.data.shiftBoundaryKey
 import com.example.tablet_app.data.SessionUser
 import com.example.tablet_app.data.TestoApiException
 import com.example.tablet_app.data.TestoRepository
@@ -43,6 +46,8 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     private val mutableState = MutableStateFlow(TabletState())
     val state: StateFlow<TabletState> = mutableState.asStateFlow()
     private var branchRequestVersion = 0L
+    private var observedShiftBoundary: String? = null
+    private var boundaryRefreshInFlight = false
 
     init {
         viewModelScope.launch { restoreSession() }
@@ -84,12 +89,30 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun logout() {
+        observedShiftBoundary = null
+        boundaryRefreshInFlight = false
         repository.clearToken()
         mutableState.value = TabletState(booting = false)
     }
 
     fun refreshBranchData() {
         viewModelScope.launch { refreshBranchData(showLoader = true) }
+    }
+
+    fun refreshIfShiftBoundaryChanged() {
+        val snapshot = mutableState.value
+        if (snapshot.loading || snapshot.busy || boundaryRefreshInFlight) return
+        val branch = snapshot.branch ?: return
+        val shifts = snapshot.forms.availableShifts()
+        val now = System.currentTimeMillis()
+        val key = runCatching { branch.shiftBoundaryKey(shifts, now) }.getOrNull() ?: return
+        if (observedShiftBoundary != null && observedShiftBoundary != key) {
+            boundaryRefreshInFlight = true
+            viewModelScope.launch {
+                try { refreshBranchData(showLoader = false) }
+                finally { boundaryRefreshInFlight = false }
+            }
+        }
     }
 
     private suspend fun refreshBranchData(showLoader: Boolean) {
@@ -115,6 +138,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         if (mutableState.value.branch?.id == branch.id) return
         val requestVersion = ++branchRequestVersion
         repository.saveBranchId(branch.id)
+        observedShiftBoundary = null
         mutableState.update {
             it.copy(
                 branch = branch,
@@ -141,13 +165,12 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun loadBranchForms(token: String, branch: Branch, requestVersion: Long = branchRequestVersion) {
         val result = repository.forms(token, branch.id)
         if (requestVersion != branchRequestVersion || mutableState.value.branch?.id != branch.id) return
-        val hasCarryForms = result.forms.any { form -> form.fields.any { it.type == "end" } }
-        val availableShifts = (result.forms.flatMap(ChecklistForm::shifts) +
-            if (hasCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).toSet()
-        val selectedShift = mutableState.value.selectedShift?.takeIf(availableShifts::contains) ?: availableShifts.sorted().firstOrNull()
+        val availableShifts = result.forms.availableShifts()
+        val selectedShift = branch.defaultShift(availableShifts, mutableState.value.selectedShift)
         val formsWithDrafts = result.forms.map { form ->
-            form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, null))
+            form.copy(drafts = repository.listDrafts(branch.id, form.id, result.date, null, branch))
         }
+        observedShiftBoundary = runCatching { branch.shiftBoundaryKey(availableShifts) }.getOrNull()
         mutableState.update {
             it.copy(forms = formsWithDrafts, date = result.date, selectedShift = selectedShift)
         }
@@ -177,7 +200,7 @@ class TabletViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = mutableState.value
         val branch = snapshot.branch ?: return null
         val existingCarryDraft = sourceSubmission?.let { source ->
-            repository.listDrafts(branch.id, form.id, snapshot.date, null)
+            repository.listDrafts(branch.id, form.id, snapshot.date, null, branch)
                 .firstOrNull { it.sourceSubmissionId == source.id }
         }
         if (existingCarryDraft != null) return existingCarryDraft

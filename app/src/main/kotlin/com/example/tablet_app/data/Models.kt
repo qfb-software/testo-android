@@ -13,6 +13,50 @@ data class Branch(
 
 data class ShiftHours(val start: String, val end: String)
 
+fun Branch.isShiftOpen(shift: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val hours = shiftSchedule[shift] ?: return true
+    return runCatching {
+        val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(timezone)).apply { timeInMillis = nowMillis }
+        val localTime = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calendar.get(java.util.Calendar.MINUTE)
+        val start = hours.start.toMinuteOfDay()
+        val end = hours.end.toMinuteOfDay()
+        if (start < end) localTime >= start && localTime < end else localTime >= start || localTime < end
+    }.getOrDefault(true)
+}
+
+fun Branch.activeShift(shifts: Collection<String>, nowMillis: Long = System.currentTimeMillis()): String? =
+    shifts.sorted().firstOrNull { isShiftOpen(it, nowMillis) }
+
+fun Branch.shiftBoundaryKey(shifts: Collection<String>, nowMillis: Long = System.currentTimeMillis()): String {
+    val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+        .apply { timeZone = java.util.TimeZone.getTimeZone(timezone) }
+        .format(java.util.Date(nowMillis))
+    return "$date|${activeShift(shifts, nowMillis)}"
+}
+
+fun Branch.defaultShift(shifts: Collection<String>, previous: String?, nowMillis: Long = System.currentTimeMillis()): String? {
+    if (previous != null && previous in shifts && isShiftOpen(previous, nowMillis)) return previous
+    return activeShift(shifts, nowMillis) ?: previous?.takeIf(shifts::contains) ?: shifts.sorted().firstOrNull()
+}
+
+fun Branch.isOvernightCarryWindow(shift: String, nowMillis: Long = System.currentTimeMillis()): Boolean = runCatching {
+    val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(timezone)).apply { timeInMillis = nowMillis }
+    val localTime = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calendar.get(java.util.Calendar.MINUTE)
+    val hours = shiftSchedule[shift] ?: return false
+    val start = hours.start.toMinuteOfDay()
+    val end = hours.end.toMinuteOfDay()
+    start >= end && localTime < end
+}.getOrDefault(false)
+
+private fun String.toMinuteOfDay(): Int {
+    val parts = split(':')
+    require(parts.size == 2)
+    val hour = parts[0].toInt()
+    val minute = parts[1].toInt()
+    require(hour in 0..23 && minute in 0..59)
+    return hour * 60 + minute
+}
+
 data class TrainingDocument(
     val id: Long,
     val title: String,
@@ -80,6 +124,24 @@ data class FormDraft(
     val createdAt: String,
     val sourceSubmissionId: Long? = null,
 )
+
+fun FormDraft.isVisibleFor(date: String, branch: Branch?, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (sourceSubmissionId != null && this.date <= date) return true
+    if (this.date.isBlank() || this.date == date) return true
+    if (sourceSubmissionId != null || branch == null) return false
+    val draftShift = shift ?: return false
+    return runCatching {
+        val formatter = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply { isLenient = false }
+        val currentDate = formatter.parse(date) ?: return@runCatching false
+        val previous = java.util.Calendar.getInstance().apply { time = currentDate; add(java.util.Calendar.DAY_OF_YEAR, -1) }.time
+        this.date == formatter.format(previous) && branch.isShiftOpen(draftShift, nowMillis) && branch.isOvernightCarryWindow(draftShift, nowMillis)
+    }.getOrDefault(false)
+}
+
+fun Collection<ChecklistForm>.availableShifts(): Set<String> {
+    val carry = any { form -> form.fields.any { it.type == "end" } }
+    return (flatMap(ChecklistForm::shifts) + if (carry) listOf("1. Vardiya", "2. Vardiya") else emptyList()).toSet()
+}
 
 data class CompletedSubmission(
     val answers: Map<String, Any?>,

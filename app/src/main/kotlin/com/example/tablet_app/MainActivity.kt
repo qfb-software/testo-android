@@ -103,6 +103,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -113,6 +116,8 @@ import com.example.tablet_app.data.FormField
 import com.example.tablet_app.data.FormDraft
 import com.example.tablet_app.data.CompletedSubmission
 import com.example.tablet_app.data.isVisible
+import com.example.tablet_app.data.isShiftOpen
+import com.example.tablet_app.data.availableShifts
 import com.example.tablet_app.data.TrainingDocument
 import com.example.tablet_app.ui.TabletState
 import com.example.tablet_app.ui.TabletViewModel
@@ -280,6 +285,18 @@ private fun TestoTheme(content: @Composable () -> Unit) {
 private fun TestoApp(viewModel: TabletViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val backStack = rememberNavBackStack(HomeRoute)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val editingForm = backStack.lastOrNull() is FormRoute
+
+    LaunchedEffect(lifecycleOwner, state.token, state.branch?.id, editingForm) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!editingForm) viewModel.refreshIfShiftBoundaryChanged()
+            while (state.token != null && state.branch != null && !editingForm) {
+                kotlinx.coroutines.delay(60_000)
+                viewModel.refreshIfShiftBoundaryChanged()
+            }
+        }
+    }
 
     if (state.booting) {
         FullscreenLoading()
@@ -670,9 +687,7 @@ private fun HomeScreen(
     onCategory: (String) -> Unit,
     onCompletedForms: () -> Unit,
 ) {
-    val configuredShifts = state.forms.flatMap(ChecklistForm::shifts)
-    val hasShiftCarryForms = state.forms.any { form -> form.fields.any { it.type == "end" } }
-    val shifts = (configuredShifts + if (hasShiftCarryForms) listOf("1. Vardiya", "2. Vardiya") else emptyList()).distinct().sorted()
+    val shifts = state.forms.availableShifts().sorted()
     val visibleForms = state.forms.map { it.localized(state.isEnglish) }.filter { form -> form.isAvailableForShift(state.selectedShift) }
         .map { form -> form.copy(completed = form.isCompletedForShift(state.selectedShift)) }
     val categories = visibleForms.groupBy(ChecklistForm::category).toSortedMap()
@@ -1515,16 +1530,6 @@ private fun ChecklistForm.openCarrySubmissions(): List<CompletedSubmission> {
     return submissions.filter { submission ->
         submission.shift in listOf("1. Vardiya", "2. Vardiya") && isOpenEndSubmission(submission)
     }
-}
-
-private fun com.example.tablet_app.data.Branch.isShiftOpen(shift: String): Boolean {
-    val hours = shiftSchedule[shift] ?: return true
-    return runCatching {
-        val localTime = java.time.ZonedDateTime.now(java.time.ZoneId.of(timezone)).toLocalTime()
-        val start = java.time.LocalTime.parse(hours.start)
-        val end = java.time.LocalTime.parse(hours.end)
-        if (start < end) localTime >= start && localTime < end else localTime >= start || localTime < end
-    }.getOrDefault(true)
 }
 
 @Composable
